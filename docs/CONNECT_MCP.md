@@ -14,3 +14,7 @@ Manage-and-read only. Nothing here sends email: campaigns are created as drafts 
 
 ## Operations
 Apply `supabase/migrations/0035_connect_rate_limits.sql` for database-backed rate limits.
+
+## Founder's Dashboard connection (no extra key)
+The same operations are available under the Dashboard base URL, authenticated by the connection key the Dashboard already holds:
+`/api/aargard-integration/v1/campaigns[/:id[/results|pause|resume|archive]]`, `/leads/import`, `/leads/export`, and MCP at `/api/aargard-integration/v1/mcp` (POST).

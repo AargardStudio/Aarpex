@@ -110,10 +110,12 @@ interface Deps {
   fail: (req: any, res: express.Response, status: number, code: string, message: string, extra?: any) => any;
   audit: (tenantId: string, keyId: string | null, actor: string, action: string, entity: string | null, entityId: string | null, requestId?: string, detail?: any, touchData?: boolean) => Promise<void>;
   emitSoon: (tenantId: string, event: string, data: any) => Promise<void>;
+  mcpPath?: string; // default /api/mcp
 }
 
 export function registerConnectExt(d: Deps) {
   const { app, BASE, db, guard, wrap, fail, audit, emitSoon } = d;
+  const MCP_PATH = d.mcpPath || "/api/mcp";
   const actor = (req: any) => `API key "${req.key?.name}" (${req.key?.key_prefix}...)`;
   const hasScope = (req: any, s: string) => (req.key?.scopes || []).includes(s);
 
@@ -596,7 +598,7 @@ export function registerConnectExt(d: Deps) {
     const out = await handle(body);
     return out ? res.json(out) : res.status(202).end();
   };
-  app.post("/api/mcp", guard(null), mcpHandler);
-  app.get("/api/mcp", (_req, res) => res.status(405).set("Allow", "POST").json({ error: "This MCP endpoint is stateless: use POST." }));
-  app.delete("/api/mcp", (_req, res) => res.status(405).set("Allow", "POST").end());
+  app.post(MCP_PATH, guard(null), mcpHandler);
+  app.get(MCP_PATH, (_req, res) => res.status(405).set("Allow", "POST").json({ error: "This MCP endpoint is stateless: use POST." }));
+  app.delete(MCP_PATH, (_req, res) => res.status(405).set("Allow", "POST").end());
 }

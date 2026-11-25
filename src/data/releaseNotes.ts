@@ -23,6 +23,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: "2.21.1",
+    date: "2026-11-25",
+    headline: "Control AarPex from the Founder's Dashboard",
+    tagline: "Campaigns, lead import and export now work over the Dashboard connection.",
+    highlights: [
+      { title: "One connection, full control", description: "The Dashboard can list, draft, pause, resume and archive campaigns and import or export leads using the connection you already set up." },
+      { title: "MCP over the Dashboard key", description: "Point the Dashboard's MCP connectors at the AarPex MCP address and use the same connection key." },
+    ],
+  },
+  {
     version: "2.21.0",
     date: "2026-11-25",
     headline: "Connect AarPex to your own tools and to Claude",

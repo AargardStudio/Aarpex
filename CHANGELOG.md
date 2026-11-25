@@ -13,6 +13,11 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.21.1] - 2026-11-25
+
+### Added
+- The Founder's Dashboard connection can now control campaigns and move data with its own key, no extra API key needed: `/api/aargard-integration/v1/campaigns` (list, get, create draft, edit, pause, resume, archive, delete, results), `/leads/import`, `/leads/export` and an MCP server at `/api/aargard-integration/v1/mcp`. Existing Dashboard routes are unchanged; changes show in "Recent changes made by the Dashboard". Nothing is ever emailed through these routes.
+
 ## [2.21.0] - 2026-11-25
 
 ### Added

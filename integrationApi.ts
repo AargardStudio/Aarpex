@@ -172,6 +172,8 @@ export function pub(row: any): any {
 // ---------------------------------------------------------------------------
 // registration
 // ---------------------------------------------------------------------------
+import { registerConnectExt } from "./connectExt";
+
 export function registerIntegrationApi(app: express.Express, getSupabase: () => any) {
   const db = () => {
     const s = getSupabase();
@@ -463,6 +465,36 @@ export function registerIntegrationApi(app: express.Express, getSupabase: () => 
     for (const k of def.writable) if (body && body[k] !== undefined) out[k] = body[k];
     return out;
   }
+
+  // ---- Control surface for the Dashboard connection ------------------------
+  // Campaigns (manage + read, never send), bulk lead import/export, summary and
+  // the MCP server, authenticated by this connection's own key. Additive: the
+  // existing routes are unchanged. Registered before the generic /:id routes so /leads/export is not read as an id. Actions land in the same "Recent changes made
+  // by the Dashboard" log.
+  const DASH_SCOPES = [
+    "leads:read", "leads:write", "leads:import", "leads:export", "deals:read", "deals:write", "tasks:read", "tasks:write",
+    "campaigns:read", "campaigns:write", "campaigns:delete",
+  ];
+  const dashGuard = (_scope: string | null) => async (req: Req, res: express.Response, next: express.NextFunction) => {
+    await apiAuth(req, res, () => {
+      const c = (req as any).conn;
+      (req as any).key = { id: c.id, name: "Founder's Dashboard", key_prefix: "dashboard", scopes: DASH_SCOPES };
+      next();
+    });
+  };
+  registerConnectExt({
+    app,
+    BASE: API_BASE,
+    mcpPath: `${API_BASE}/mcp`,
+    db,
+    guard: dashGuard,
+    wrap: wrap as any,
+    fail: (_req: any, res: express.Response, status: number, code: string, message: string) => fail(res, status, code, message),
+    audit: async (_t, _k, _a, action, entity, entityId, _rid, detail) => {
+      await audit({ conn: { id: _k, created_by_name: "Founder" }, tenantId: _t } as any, action, entity || "", entityId, detail).catch(() => {});
+    },
+    emitSoon,
+  });
 
   function mount(paths: string[], key: string) {
     const def = ENTITIES[key];
