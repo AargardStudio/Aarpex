@@ -134,6 +134,20 @@ export function markTenantHydrated(tenantId: string, nonEmpty: TenantTable[]): v
 export function resetSyncGuards(): void {
   hydratedTenant = null;
   seenNonEmpty.clear();
+  seenIds.clear();
+}
+
+// Ids this browser session has positively SEEN for a table: loaded from the
+// database, or written by this session. The cleanup pass only ever deletes ids
+// from this set, so a row the browser never loaded (added by an API import, the
+// Founder's Dashboard, another tab or device, or cut off by the 1,000-row read
+// cap) can never be deleted just because this browser's list lacks it.
+const seenIds = new Map<string, Set<string>>();
+function rememberIds(table: string, tenantId: string, ids: Iterable<any>): void {
+  const key = `${table}:${tenantId}`;
+  let set = seenIds.get(key);
+  if (!set) seenIds.set(key, (set = new Set()));
+  for (const id of ids) if (id) set.add(String(id));
 }
 
 export function syncTenantTable(table: TenantTable, tenantId: string, rows: Array<Record<string, any>>): void {
@@ -313,6 +327,7 @@ async function performSync(table: TenantTable, tenantId: string, rows: Array<Rec
       );
     }
     const dbRows = Array.from(byId.values()).map((r) => toRow(table, tenantId, r));
+    rememberIds(table, tenantId, byId.keys());
 
     if (dbRows.length > 0) {
       // A single bad row anywhere in the batch (a bulk import with one
@@ -371,18 +386,32 @@ async function performSync(table: TenantTable, tenantId: string, rows: Array<Rec
       // the (usually few, sometimes zero) ids that are genuinely excess.
       // This never builds an unbounded filter string, and each chunk is a
       // normal, safely-encoded supabase-js call instead of a hand-built one.
-      const { data: existingIdRows, error: idsError } = await supabase
-        .from(table)
-        .select("id")
-        .eq("tenant_id", tenantId);
+      // Page through ALL ids (PostgREST caps one read at 1,000 rows).
+      const existingIdRows: Array<{ id: any }> = [];
+      let idsError: { message: string } | null = null;
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error: pageError } = await supabase
+          .from(table)
+          .select("id")
+          .eq("tenant_id", tenantId)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (pageError) {
+          idsError = pageError;
+          break;
+        }
+        existingIdRows.push(...(page || []));
+        if (!page || page.length < 1000) break;
+      }
 
       if (idsError) {
         console.error(`[tenantDataSync] could not read existing ids for ${table}:`, idsError.message);
       } else {
         const keepIdSet = new Set(keepIds);
+        const seen = seenIds.get(`${table}:${tenantId}`);
         const idsToDelete = (existingIdRows || [])
           .map((r) => r.id)
-          .filter((id) => id && !keepIdSet.has(id));
+          .filter((id) => id && !keepIdSet.has(id) && !!seen && seen.has(String(id)));
 
         if (idsToDelete.length > 0) {
           const DELETE_CHUNK_SIZE = 200;
@@ -428,12 +457,26 @@ export async function fetchTenantTable<T = any>(table: TenantTable, tenantId: st
   if (!isSupabaseAuthConfigured() || !tenantId) return null;
   try {
     const supabase = getSupabaseAuthClient();
-    const { data, error } = await supabase.from(table).select("*").eq("tenant_id", tenantId);
-    if (error) {
-      console.error(`[tenantDataSync] fetch failed for ${table}:`, error.message);
-      return null;
+    // PostgREST returns at most 1,000 rows per request, so read in pages.
+    // Stable order (id) keeps pages from overlapping or skipping rows.
+    const all: any[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase
+        .from(table)
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) {
+        console.error(`[tenantDataSync] fetch failed for ${table}:`, error.message);
+        return null;
+      }
+      all.push(...(data || []));
+      if (!data || data.length < 1000) break;
+      if (from > 200000) break; // sanity stop
     }
-    return (data || []).map((row) => fromRow(table, row)) as T[];
+    rememberIds(table, tenantId, all.map((r) => r.id));
+    return all.map((row) => fromRow(table, row)) as T[];
   } catch (err) {
     console.error(`[tenantDataSync] fetch failed for ${table}:`, err);
     return null;

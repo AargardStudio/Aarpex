@@ -13,6 +13,15 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.21.2] - 2026-12-05
+
+### Fixed
+- Leads (and other records) could disappear when a workspace held more than 1,000 rows: the app read only the first 1,000 and then its cleanup pass could delete the rest. Reads and the cleanup's id lookup now page through every row.
+- The cleanup pass now deletes only records this browser session has actually loaded or saved. A record added elsewhere (API import, the Founder's Dashboard, another tab or device) can no longer be removed by a stale tab.
+
+### Added
+- Deletion audit (migration 0036): every deleted lead, deal, campaign and lead group is copied to `record_deletions` first, with a restore query, so any future loss is traceable and recoverable.
+
 ## [2.21.1] - 2026-11-25
 
 ### Added

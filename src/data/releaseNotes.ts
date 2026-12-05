@@ -23,6 +23,17 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: "2.21.2",
+    date: "2026-12-05",
+    headline: "Safer data saving for large workspaces",
+    tagline: "Leads can no longer be dropped by a partial load or a stale tab.",
+    highlights: [
+      { title: "Large lists load fully", description: "Workspaces with more than 1,000 leads, deals or other records now load every record." },
+      { title: "Stale tabs can't delete new data", description: "A browser only removes records it has actually seen, so imports and changes made elsewhere are safe." },
+      { title: "Deletion safety net", description: "Deleted leads, deals, campaigns and groups are kept in an audit trail so they can be restored." },
+    ],
+  },
+  {
     version: "2.21.1",
     date: "2026-11-25",
     headline: "Control AarPex from the Founder's Dashboard",
