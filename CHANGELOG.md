@@ -13,6 +13,14 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.21.3] - 2026-12-22
+
+- Require hosted authentication configuration and Stripe workspace membership. Check billing identity before returning session details or opening the customer portal.
+- Move Stripe list credentials out of request URLs and remove the per-key server cache.
+- Load CRM views on demand, recover from view errors and skip redundant sync scans. Preserve tenant scope when mapping records.
+- Update compatible dependencies and add build, API, data and responsive browser checks on pushes and pull requests.
+
+
 ## [2.21.2] - 2026-12-05
 
 ### Fixed

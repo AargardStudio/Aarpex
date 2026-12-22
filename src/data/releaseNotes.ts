@@ -23,6 +23,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: "2.21.3",
+    date: "2026-12-22",
+    headline: "Smaller initial download and stronger billing checks",
+    tagline: "AarPex loads each workspace page as you open it.",
+    highlights: [
+      { title: "Page recovery", description: "If a page fails to load, you can still navigate to another page or reload the app." },
+      { title: "Billing access", description: "Opening the billing portal requires a workspace administrator signed in with the billing email." },
+    ],
+  },
+  {
     version: "2.21.2",
     date: "2026-12-05",
     headline: "Safer data saving for large workspaces",
