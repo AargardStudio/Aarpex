@@ -1,3 +1,4 @@
+import { PLATFORM_TRIAL_DAYS, FOUNDER_EMAIL } from "../data/subscriptionPlans";
 import { hasRemovedIds } from "./syncDiff";
 /**
  * Supabase persistence layer for tenant CRM data.
@@ -536,8 +537,8 @@ export function clearPendingTenantCreation(id: string): void {
 }
 
 /** Whether any tenant creations are still waiting to be confirmed in Supabase. */
-export function hasPendingTenantCreations(): boolean {
-  return readPendingQueue().length > 0;
+export function hasPendingTenantCreations(email: string): boolean {
+  return readPendingQueue().some(args => args.ownerEmail?.toLowerCase() === email.toLowerCase());
 }
 
 /**
@@ -546,13 +547,14 @@ export function hasPendingTenantCreations(): boolean {
  * successes are removed from the queue, failures stay queued for next time.
  * Returns the ids that were successfully confirmed in this pass.
  */
-export async function flushPendingTenantCreations(): Promise<string[]> {
+export async function flushPendingTenantCreations(email: string): Promise<string[]> {
   if (!isSupabaseAuthConfigured()) return [];
   const queue = readPendingQueue();
   if (queue.length === 0) return [];
 
   const confirmed: string[] = [];
   for (const args of queue) {
+    if (args.ownerEmail?.toLowerCase() !== email.toLowerCase()) continue;
     const result = await createTenantWithOwner(args);
     if (result) {
       confirmed.push(args.id);
@@ -614,15 +616,8 @@ async function performTenantRowSync(tenant: Tenant): Promise<void> {
         logo: tenant.logo || null,
         industry: tenant.industry || null,
         currency: tenant.currency,
-        plan: tenant.plan,
-        subscription_status: tenant.subscriptionStatus || null,
-        billing_cycle: tenant.billingCycle || null,
-        subscription_price: tenant.subscriptionPrice ?? null,
-        next_billing_date: tenant.nextBillingDate || null,
-        subscription_id: tenant.subscriptionId || null,
-        card_last4: tenant.cardLast4 || null,
-        card_brand: tenant.cardBrand || null,
-        seats_allocated: tenant.seatsAllocated ?? null,
+        // Only the server writes subscription fields. Trial defaults are
+        // initialized when the workspace is created, never by a later tab.
         company_name: tenant.companyName,
         tax_id: tenant.taxId,
         commission_rate: tenant.commissionRate,
@@ -798,6 +793,9 @@ export async function fetchMyTenantsFull(): Promise<Tenant[] | null> {
         ...DEFAULT_WHATSAPP_CONFIG,
         ...(r.whatsapp_config || {}),
       };
+      const initialTrial = !r.subscription_id && !r.subscription_status && r.plan === "Growth";
+      const founder = r.owner_email?.toLowerCase() === FOUNDER_EMAIL;
+      const trialEnd = Date.parse(r.created_at) + PLATFORM_TRIAL_DAYS * 86400000;
       const tenant: Tenant = {
         id: r.id,
         name: r.name,
@@ -808,10 +806,10 @@ export async function fetchMyTenantsFull(): Promise<Tenant[] | null> {
         createdAt: r.created_at,
         ownerEmail: r.owner_email,
         plan: (r.plan as Tenant["plan"]) || "Growth",
-        subscriptionStatus: r.subscription_status || undefined,
+        subscriptionStatus: r.subscription_status || (initialTrial ? (founder ? "active" : "trialing") : undefined),
         billingCycle: r.billing_cycle || undefined,
         subscriptionPrice: r.subscription_price ?? undefined,
-        nextBillingDate: r.next_billing_date || undefined,
+        nextBillingDate: r.next_billing_date || (initialTrial && !founder && Number.isFinite(trialEnd) ? new Date(trialEnd).toISOString() : undefined),
         subscriptionId: r.subscription_id || undefined,
         cardLast4: r.card_last4 || undefined,
         cardBrand: r.card_brand || undefined,

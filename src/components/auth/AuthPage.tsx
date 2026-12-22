@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useCRM } from "../../context/CRMContext";
 import {
   Building2,
@@ -25,18 +25,12 @@ import {
 import { UserRole, ROLE_LABELS, Tenant } from "../../types";
 import { getSupabaseAuthClient, isSupabaseAuthConfigured } from "../../config/supabaseAuthClient";
 import { PLATFORM_PLAN, PLATFORM_TRIAL_DAYS } from "../../data/subscriptionPlans";
-import { apiFetch } from "../../lib/apiClient";
 import { AuroraBackground } from "../common/AuroraBackground";
 
 interface AuthPageProps {
   onSuccess?: () => void;
   defaultMode?: "signin" | "signup";
 }
-
-// Local key for the one new-workspace's details that survive the round trip
-// to Stripe Checkout and back — a full-page redirect wipes React state, so
-// this is how the app remembers what to provision once the card is confirmed.
-const PENDING_SIGNUP_KEY = "crm_pending_signup_v1";
 
 // Workspace details typed at sign-up, kept across the email-confirmation round
 // trip so the first-login "create workspace" screen can pre-fill them.
@@ -57,13 +51,6 @@ const friendlyAuthError = (msg: string | undefined, fallback: string): string =>
   return msg || fallback;
 };
 
-interface PendingSignup {
-  email: string;
-  name: string;
-  organizationName: string;
-  industry: string;
-  currency: string;
-}
 
 export const AuthPage: React.FC<AuthPageProps> = ({
   onSuccess,
@@ -211,86 +198,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     setSuccessNotice(`Workspace "${opts.name}" created! Redirecting to dashboard...`);
   };
-
-  // Handles the return trip from Stripe Checkout. Stripe redirects the
-  // browser back to this same page with ?subscription=success&session_id=...
-  // (card confirmed, trial started) or ?subscription=cancelled (no charge,
-  // no card saved) — a full page reload, so none of the sign-up form state
-  // above survives it. The pending workspace details saved to localStorage
-  // right before the redirect are what let this finish the job.
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const subscriptionParam = params.get("subscription");
-    if (!subscriptionParam) return;
-
-    // Always scrub the query string immediately so a refresh doesn't
-    // reprocess a stale success/cancel result.
-    window.history.replaceState({}, "", window.location.pathname);
-
-    if (subscriptionParam === "cancelled") {
-      localStorage.removeItem(PENDING_SIGNUP_KEY);
-      setMode("signup");
-      setErrorMessage("Checkout was cancelled — no card was charged. You can try creating your workspace again below.");
-      return;
-    }
-
-    if (subscriptionParam !== "success") return;
-
-    const pendingRaw = localStorage.getItem(PENDING_SIGNUP_KEY);
-    if (!pendingRaw) return;
-    let pending: PendingSignup;
-    try {
-      pending = JSON.parse(pendingRaw);
-    } catch {
-      localStorage.removeItem(PENDING_SIGNUP_KEY);
-      return;
-    }
-
-    const sessionId = params.get("session_id");
-
-    (async () => {
-      let subscriptionId: string | undefined;
-      let stripeCustomerId: string | undefined;
-      let cardLast4: string | undefined;
-      let cardBrand: string | undefined;
-
-      if (sessionId) {
-        try {
-          const verifyRes = await apiFetch("/api/subscriptions/verify-session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionId }),
-          });
-          const verifyData = await verifyRes.json();
-          subscriptionId = verifyData.subscriptionId || undefined;
-          stripeCustomerId = verifyData.customerId || undefined;
-          cardLast4 = verifyData.cardLast4 || undefined;
-          cardBrand = verifyData.cardBrand || undefined;
-        } catch (err) {
-          // The card was still charged/confirmed on Stripe's side regardless
-          // — proceed with provisioning even if this lookup failed, rather
-          // than leaving the paying customer stuck with no workspace.
-          console.error(err);
-        }
-      }
-
-      provisionWorkspace({
-        name: pending.organizationName,
-        industry: pending.industry,
-        currency: pending.currency,
-        ownerEmail: pending.email,
-        subscriptionId,
-        stripeCustomerId,
-        cardLast4,
-        cardBrand,
-      });
-      localStorage.removeItem(PENDING_SIGNUP_KEY);
-      setTimeout(() => {
-        if (onSuccess) onSuccess();
-      }, 800);
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const handleSignUpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -18,10 +18,8 @@ import {
   VISIBLE_SUBSCRIPTION_PLANS,
   beginPaidUpgrade,
   PENDING_UPGRADE_KEY,
-  FOUNDER_EMAIL,
   SubscriptionPlan,
   PLATFORM_TRIAL_DAYS,
-  buildPlatformPaymentLinkUrl,
   getSelectablePlansForEmail,
 } from "../../data/subscriptionPlans";
 import { apiFetch } from "../../lib/apiClient";
@@ -61,7 +59,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
     setSuccessMessage(null);
 
     try {
-      const price = billingCycle === "annually" ? targetPlan.annualPrice : targetPlan.monthlyPrice;
 
       // A workspace with no Stripe customer on file yet hasn't paid through
       // the API-driven Checkout Session flow before -- it's either still on
@@ -69,9 +66,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
       // it to the real Payment Link for the *target* plan (Growth or Pro,
       // whichever it's switching to) collects a real card the same way
       // sign-up does, rather than faking activation locally.
+      if (!activeTenant) { setPortalError("Select a workspace first."); return; }
+      if (activeTenant.subscriptionId) {
+        await handleManagePaymentMethod();
+        return;
+      }
       if (!activeTenant?.stripeCustomerId) {
         beginPaidUpgrade(
-          activeTenant?.id || `tenant_${Date.now()}`,
+          activeTenant.id,
           activeTenant?.ownerEmail || "billing@aarpex.com",
           targetPlan.id
         );
@@ -110,28 +112,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
         return;
       }
 
-      // No Checkout available. A move up to Pro must still be paid for -- never
-      // activate it locally (Pro unlocks the Intelligence suite). Founder exempt.
-      const isFounderOwner = (activeTenant.ownerEmail || "").trim().toLowerCase() === FOUNDER_EMAIL.toLowerCase();
-      if (targetPlan.id === "Pro" && activeTenant.plan !== "Pro" && !isFounderOwner) {
-        beginPaidUpgrade(activeTenant.id, activeTenant.ownerEmail || "billing@aarpex.com", "Pro");
-        return;
-      }
-
-      updateTenant(activeTenant.id, {
-        plan: targetPlan.id,
-        billingCycle,
-        subscriptionPrice: price,
-        seatsAllocated: targetPlan.seats,
-        subscriptionStatus: "active",
-        nextBillingDate: new Date(Date.now() + (billingCycle === "annually" ? 365 : 30) * 24 * 60 * 60 * 1000)
-          .toISOString()
-          .split("T")[0],
-      });
-      setSuccessMessage(`Subscription successfully activated for ${targetPlan.name} — $${price}/mo!`);
-      setTimeout(() => {
-        setSuccessMessage(null);
-      }, 3500);
+      setPortalError("Checkout is unavailable. Your current plan has not changed.");
     } finally {
       setIsUpdating(false);
     }
@@ -143,7 +124,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
   // having to do it for them.
   const handleManagePaymentMethod = async () => {
     setPortalError(null);
-    if (!activeTenant?.stripeCustomerId) {
+    if (!activeTenant?.subscriptionId) {
       setPortalError(
         "No Stripe billing account is on file for this workspace yet — this can happen for workspaces created before live billing was connected. Contact support to link one."
       );

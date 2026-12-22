@@ -1,3 +1,5 @@
+import { subscriptionWebhook, verifiedTerms } from "./backend/subscriptions";
+import { seal, resolveCredentials } from "./backend/credentials";
 import { matchesBillingEmail } from "./backend/billing";
 import { registerHealth } from "./backend/health";
 import { getStripe } from "./backend/stripeClient";
@@ -65,6 +67,10 @@ const currentDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 const app = express();
 app.disable("x-powered-by");
 const PORT = Number(process.env.PORT) || 3000;
+
+// Stripe signs the exact bytes. Mount before JSON parsing and session middleware.
+app.post("/api/subscriptions/webhook", express.raw({ type: "application/json", limit: "1mb" }),
+  (req, res) => subscriptionWebhook(req, res, getServerSupabase));
 
 app.use(
   express.json({
@@ -165,11 +171,11 @@ const FOUNDER_EMAIL_SERVER = "aargardglobal@gmail.com";
 const INTELLIGENCE_PLANS_SERVER = new Set(["Pro", "Enterprise"]);
 // Product setup helpers that also live in Growth (not part of the paid suite).
 const INTELLIGENCE_EXEMPT_PATHS = new Set(["/api/ai/product-assist", "/api/ai/knowledge-base-from-url"]);
-const planCache = new Map<string, { at: number; allowed: boolean }>();
 
 function tenantHasIntelligence(t: any): boolean {
   if (!t) return false;
   if (String(t.owner_email || "").trim().toLowerCase() === FOUNDER_EMAIL_SERVER) return true;
+  if (["canceled", "past_due"].includes(t.subscription_status)) return false;
   return INTELLIGENCE_PLANS_SERVER.has(String(t.plan || ""));
 }
 
@@ -186,13 +192,8 @@ app.use(async (req: any, res, next) => {
   try {
     const tenantId = String(req.headers["x-tenant-id"] || "").trim();
     if (!tenantId) return deny("Open a workspace first -- AI features are part of the Pro plan.");
-    const cacheKey = `${req.userId}:${tenantId}`;
-    const hit = planCache.get(cacheKey);
-    if (hit && Date.now() - hit.at < 30_000) {
-      return hit.allowed ? next() : deny("AI Intelligence features are part of the Pro plan ($99/mo). Upgrade in Settings to unlock them.");
-    }
     const supabase = getServerSupabase();
-    if (!supabase) return next();
+    if (!supabase) return deny("Workspace unavailable.", 503);
     const { data: member } = await supabase
       .from("tenant_members")
       .select("tenant_id")
@@ -200,9 +201,8 @@ app.use(async (req: any, res, next) => {
       .eq("user_id", req.userId)
       .maybeSingle();
     if (!member) return deny("You are not a member of that workspace.", 403);
-    const { data: tenant } = await supabase.from("tenants").select("plan, owner_email").eq("id", tenantId).maybeSingle();
+    const { data: tenant } = await supabase.from("tenants").select("plan, owner_email, subscription_status").eq("id", tenantId).maybeSingle();
     const allowed = tenantHasIntelligence(tenant);
-    planCache.set(cacheKey, { at: Date.now(), allowed });
     if (!allowed) return deny("AI Intelligence features are part of the Pro plan ($99/mo). Upgrade in Settings to unlock them.");
     return next();
   } catch (err) {
@@ -3422,7 +3422,26 @@ IMPORTANT: Return pure valid JSON only, without markdown fences or additional co
 
 // Stripe Invoicing Integration Endpoints
 
-app.use("/api/stripe", async (req, res, next) => {
+app.post("/api/credentials/protect", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const tenant = req.get("x-tenant-id")?.trim();
+  const { secret, mail } = req.body || {};
+  if (!tenant || typeof secret !== "string" || !secret || secret.length > 2048) {
+    return res.status(400).json({ error: "Workspace and credential required." });
+  }
+  try {
+    if (!await teamRequireAdmin(req, res, tenant)) return;
+    const scope = mail ? {
+      email: mail.email, smtpHost: mail.smtpHost, smtpPort: mail.smtpPort,
+      imapHost: mail.imapHost, imapPort: mail.imapPort,
+    } : undefined;
+    return res.json({ token: seal(tenant, secret, scope) });
+  } catch {
+    return res.status(503).json({ error: "Credential storage unavailable." });
+  }
+});
+
+app.use(["/api/stripe", "/api/webmail"], async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   if (!isServerAuthConfigured()) return next();
   const tenantId = req.get("x-tenant-id")?.trim();
@@ -3441,16 +3460,16 @@ app.use("/api/stripe", async (req, res, next) => {
   }
 });
 
+app.use(["/api/stripe", "/api/webmail"], resolveCredentials);
+
 // 1. Get Stripe configuration status
-app.get("/api/stripe/status", (_req, res) => {
-  const isConfigured = !!process.env.STRIPE_SECRET_KEY;
+app.get("/api/stripe/status", (req, res) => {
+  const isConfigured = !!req.get("x-stripe-secret-key")?.trim();
   res.json({
     isConfigured,
-    publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || null,
-    mode: isConfigured ? "live" : "demo",
-    message: isConfigured
-      ? "Stripe is connected and ready for live invoicing."
-      : "Stripe is running in test simulation mode. Provide your custom Stripe Key in Settings to enable live processing.",
+    publishableKey: null,
+    mode: isConfigured ? "live" : "unconfigured",
+    message: isConfigured ? "Workspace Stripe key available." : "Connect a Stripe key in Settings.",
   });
 });
 
@@ -3472,6 +3491,8 @@ app.post("/api/stripe/verify-key", async (req, res) => {
 
     return res.json({
       valid: true,
+      success: true,
+      isLiveMode: isLive,
       liveMode: isLive,
       availableCurrency: balance.available?.[0]?.currency?.toUpperCase() || "USD",
       message: `Stripe connection authenticated successfully in ${isLive ? "LIVE" : "TEST"} mode.`,
@@ -3480,7 +3501,7 @@ app.post("/api/stripe/verify-key", async (req, res) => {
   } catch (err: any) {
     return res.status(400).json({
       valid: false,
-      error: err.message || "Failed to authenticate Stripe credentials with Stripe API.",
+      error: "Failed to authenticate Stripe credentials with Stripe API.",
     });
   }
 });
@@ -3502,6 +3523,9 @@ app.post("/api/stripe/create-invoice", async (req, res) => {
     } = req.body;
 
     const customKey = stripeSecretKey || (req.headers["x-stripe-secret-key"] as string);
+    if (!customKey?.trim() && (process.env.VERCEL || process.env.NODE_ENV === "production")) {
+      return res.status(400).json({ error: "Connect your workspace Stripe account in Settings first." });
+    }
     const stripe = getStripe(customKey);
 
     if (stripe) {
@@ -3602,8 +3626,8 @@ app.post("/api/stripe/create-invoice", async (req, res) => {
       message: "Stripe invoice created in demo mode. Add STRIPE_SECRET_KEY in Settings to enable live Stripe charges.",
     });
   } catch (err: any) {
-    console.error("Error in /api/stripe/create-invoice:", err);
-    res.status(500).json({ error: err.message || "Failed to create Stripe invoice" });
+    console.error("Stripe request failed at /api/stripe/create-invoice");
+    res.status(500).json({ error: "Failed to create Stripe invoice" });
   }
 });
 
@@ -3622,6 +3646,9 @@ app.post("/api/stripe/create-payment-link", async (req, res) => {
     } = req.body;
 
     const customKey = stripeSecretKey || (req.headers["x-stripe-secret-key"] as string);
+    if (!customKey?.trim() && (process.env.VERCEL || process.env.NODE_ENV === "production")) {
+      return res.status(400).json({ error: "Connect your workspace Stripe account in Settings first." });
+    }
     const stripe = getStripe(customKey);
     const origin = req.headers.origin || "http://localhost:3000";
 
@@ -3670,8 +3697,8 @@ app.post("/api/stripe/create-payment-link", async (req, res) => {
       message: "Instant Stripe Checkout link generated in simulation mode.",
     });
   } catch (err: any) {
-    console.error("Error in /api/stripe/create-payment-link:", err);
-    res.status(500).json({ error: err.message || "Failed to generate Stripe payment link" });
+    console.error("Stripe request failed at /api/stripe/create-payment-link");
+    res.status(500).json({ error: "Failed to generate Stripe payment link" });
   }
 });
 
@@ -3680,6 +3707,9 @@ app.post("/api/stripe/sync-status", async (req, res) => {
   try {
     const { stripeInvoiceId, sessionId, stripeSecretKey } = req.body;
     const customKey = stripeSecretKey || (req.headers["x-stripe-secret-key"] as string);
+    if (!customKey?.trim() && (process.env.VERCEL || process.env.NODE_ENV === "production")) {
+      return res.status(400).json({ error: "Connect your workspace Stripe account in Settings first." });
+    }
     const stripe = getStripe(customKey);
 
     if (stripe && stripeInvoiceId && !stripeInvoiceId.startsWith("in_demo_")) {
@@ -3713,8 +3743,8 @@ app.post("/api/stripe/sync-status", async (req, res) => {
       message: "Synced simulation status.",
     });
   } catch (err: any) {
-    console.error("Error in /api/stripe/sync-status:", err);
-    res.status(500).json({ error: err.message || "Failed to sync status" });
+    console.error("Stripe request failed at /api/stripe/sync-status");
+    res.status(500).json({ error: "Failed to sync status" });
   }
 });
 
@@ -3787,14 +3817,14 @@ app.post("/api/stripe/products/create", async (req, res) => {
       message: `Created "${name}" with a ${pricingType === "recurring" ? `recurring ${interval}ly` : "one-time"} price of $${numericAmount}.`,
     });
   } catch (err: any) {
-    console.error("Error in /api/stripe/products/create:", err);
-    return res.status(500).json({ error: err.message || "Failed to create product/price in Stripe." });
+    console.error("Stripe request failed at /api/stripe/products/create");
+    return res.status(500).json({ error: "Failed to create product/price in Stripe." });
   }
 });
 
 app.get("/api/stripe/products/list", async (req, res) => {
   try {
-    const apiKey = (req.query.apiKey as string) || (req.headers["x-stripe-secret-key"] as string);
+    const apiKey = req.get("x-stripe-secret-key") || (req.query.apiKey as string);
     if (!apiKey || !apiKey.trim()) {
       return res.status(400).json({ error: "Connect a Stripe secret key in Settings first." });
     }
@@ -3832,8 +3862,8 @@ app.get("/api/stripe/products/list", async (req, res) => {
 
     return res.json({ success: true, products: Array.from(productsById.values()) });
   } catch (err: any) {
-    console.error("Error in /api/stripe/products/list:", err);
-    return res.status(500).json({ error: err.message || "Failed to list Stripe products." });
+    console.error("Stripe request failed at /api/stripe/products/list");
+    return res.status(500).json({ error: "Failed to list Stripe products." });
   }
 });
 
@@ -3858,8 +3888,8 @@ app.post("/api/stripe/products/payment-link", async (req, res) => {
 
     return res.json({ success: true, url: link.url });
   } catch (err: any) {
-    console.error("Error in /api/stripe/products/payment-link:", err);
-    return res.status(500).json({ error: err.message || "Failed to create payment link." });
+    console.error("Stripe request failed at /api/stripe/products/payment-link");
+    return res.status(500).json({ error: "Failed to create payment link." });
   }
 });
 
@@ -3867,7 +3897,7 @@ app.post("/api/stripe/products/payment-link", async (req, res) => {
 //    dedicated Stripe dashboard page.
 app.get("/api/stripe/balance", async (req, res) => {
   try {
-    const apiKey = (req.query.apiKey as string) || (req.headers["x-stripe-secret-key"] as string);
+    const apiKey = req.get("x-stripe-secret-key") || (req.query.apiKey as string);
     if (!apiKey || !apiKey.trim()) {
       return res.status(400).json({ error: "Connect a Stripe secret key in Settings first." });
     }
@@ -3886,15 +3916,15 @@ app.get("/api/stripe/balance", async (req, res) => {
       liveMode: !balance.livemode ? false : true,
     });
   } catch (err: any) {
-    console.error("Error in /api/stripe/balance:", err);
-    return res.status(500).json({ error: err.message || "Failed to retrieve Stripe balance." });
+    console.error("Stripe request failed at /api/stripe/balance");
+    return res.status(500).json({ error: "Failed to retrieve Stripe balance." });
   }
 });
 
 // 6. List subscriptions on the tenant's own connected Stripe account.
 app.get("/api/stripe/subscriptions/list", async (req, res) => {
   try {
-    const apiKey = (req.query.apiKey as string) || (req.headers["x-stripe-secret-key"] as string);
+    const apiKey = req.get("x-stripe-secret-key") || (req.query.apiKey as string);
     if (!apiKey || !apiKey.trim()) {
       return res.status(400).json({ error: "Connect a Stripe secret key in Settings first." });
     }
@@ -3934,8 +3964,8 @@ app.get("/api/stripe/subscriptions/list", async (req, res) => {
 
     return res.json({ success: true, subscriptions });
   } catch (err: any) {
-    console.error("Error in /api/stripe/subscriptions/list:", err);
-    return res.status(500).json({ error: err.message || "Failed to list Stripe subscriptions." });
+    console.error("Stripe request failed at /api/stripe/subscriptions/list");
+    return res.status(500).json({ error: "Failed to list Stripe subscriptions." });
   }
 });
 
@@ -3944,7 +3974,7 @@ app.get("/api/stripe/subscriptions/list", async (req, res) => {
 //    e.g. from subscriptions or invoices created via /api/stripe/create-invoice).
 app.get("/api/stripe/invoices/list", async (req, res) => {
   try {
-    const apiKey = (req.query.apiKey as string) || (req.headers["x-stripe-secret-key"] as string);
+    const apiKey = req.get("x-stripe-secret-key") || (req.query.apiKey as string);
     if (!apiKey || !apiKey.trim()) {
       return res.status(400).json({ error: "Connect a Stripe secret key in Settings first." });
     }
@@ -3975,8 +4005,8 @@ app.get("/api/stripe/invoices/list", async (req, res) => {
 
     return res.json({ success: true, invoices: results });
   } catch (err: any) {
-    console.error("Error in /api/stripe/invoices/list:", err);
-    return res.status(500).json({ error: err.message || "Failed to list Stripe invoices." });
+    console.error("Stripe request failed at /api/stripe/invoices/list");
+    return res.status(500).json({ error: "Failed to list Stripe invoices." });
   }
 });
 
@@ -4013,8 +4043,8 @@ app.post("/api/stripe/quick-payment-link", async (req, res) => {
 
     return res.json({ success: true, url: link.url });
   } catch (err: any) {
-    console.error("Error in /api/stripe/quick-payment-link:", err);
-    return res.status(500).json({ error: err.message || "Failed to create payment link." });
+    console.error("Stripe request failed at /api/stripe/quick-payment-link");
+    return res.status(500).json({ error: "Failed to create payment link." });
   }
 });
 
@@ -4059,7 +4089,15 @@ function isAarpexProTesterEmail(email: string | undefined | null): boolean {
 
 app.post("/api/subscriptions/checkout", async (req, res) => {
   try {
-    const { plan, billingCycle, email, name, organizationName, cardNumber } = req.body;
+    const { plan, email, organizationName, cardNumber } = req.body;
+    const tenantId = req.get("x-tenant-id");
+    if (!tenantId || tenantId !== req.body.tenantId || !["Growth", "Pro"].includes(plan)) {
+      return res.status(400).json({ error: "Workspace and billing plan required." });
+    }
+    if (!await teamRequireAdmin(req, res, tenantId)) return;
+    if (typeof email !== "string" || !matchesBillingEmail((req as any).userEmail, email)) {
+      return res.status(403).json({ error: "Sign in with the billing email." });
+    }
 
     if (!email || !organizationName) {
       return res.status(400).json({
@@ -4083,8 +4121,10 @@ app.post("/api/subscriptions/checkout", async (req, res) => {
     if (stripe) {
       try {
         const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+        const priceId = process.env["STRIPE_" + resolvedPlan.toUpperCase() + "_PRICE_ID"];
         const session = await stripe.checkout.sessions.create({
           mode: "subscription",
+          client_reference_id: tenantId,
           payment_method_types: ["card"],
           customer_email: email,
           // Every new account (other than the exempt founder account handled
@@ -4094,7 +4134,7 @@ app.post("/api/subscriptions/checkout", async (req, res) => {
           // platform can actually charge automatically the moment the trial
           // ends instead of relying on a manual follow-up.
           payment_method_collection: "always",
-          line_items: [
+          line_items: priceId ? [{ price: priceId, quantity: 1 }] : [
             {
               price_data: {
                 currency: "usd",
@@ -4132,14 +4172,15 @@ app.post("/api/subscriptions/checkout", async (req, res) => {
         // account, etc.) — surface it instead of silently falling back to
         // the simulated path below, which used to mask exactly this kind of
         // error as if billing had never been connected at all.
-        console.error("Stripe Checkout Session creation failed:", stripeErr.message);
+        console.error("Stripe Checkout Session creation failed");
         return res.status(502).json({
-          error: `Stripe rejected the checkout request: ${stripeErr.message || "unknown error"}`,
+          error: "Stripe rejected the checkout request.",
           stripeCode: stripeErr.code || stripeErr.type || null,
         });
       }
     }
 
+    if (process.env.VERCEL || process.env.NODE_ENV === "production") return res.sendStatus(503);
     // No platform Stripe key configured at all yet — simulate activation so
     // the UI keeps working end-to-end until a real key is attached
     // server-side. (Only reached when STRIPE_SECRET_KEY is unset — any error
@@ -4174,19 +4215,13 @@ app.post("/api/subscriptions/checkout", async (req, res) => {
   }
 });
 
-// Confirms a completed Stripe Checkout session (the redirect back from
-// /api/subscriptions/checkout's success_url) and returns the real
-// subscription/customer/card details so the client can finish provisioning
-// the workspace tagged with real Stripe identifiers instead of local-only
-// placeholders. This is the point where a new account's card is confirmed
-// as actually on file and billing as "live" — the workspace is only ever
-// provisioned client-side after this succeeds (except for the exempt
-// founder account, which never goes through Checkout at all).
+// Apply the plan derived from Stripe only to the matching workspace.
 app.post("/api/subscriptions/verify-session", async (req, res) => {
   try {
     const { sessionId } = req.body;
-    if (!sessionId) {
-      return res.status(400).json({ error: "sessionId is required" });
+    const tenantId = req.get("x-tenant-id")?.trim();
+    if (!tenantId || typeof sessionId !== "string" || !/^cs_(live|test)_[a-zA-Z0-9]+$/.test(sessionId)) {
+      return res.status(400).json({ error: "Workspace and checkout session required." });
     }
 
     const stripe = getStripe();
@@ -4194,6 +4229,8 @@ app.post("/api/subscriptions/verify-session", async (req, res) => {
       return res.status(400).json({ error: "Live Stripe billing isn't configured on this deployment." });
     }
 
+    const db = await teamRequireAdmin(req, res, tenantId);
+    if (!db) return;
     const session = await stripe.checkout.sessions.retrieve(sessionId, {
       expand: ["subscription", "subscription.default_payment_method"],
     });
@@ -4206,11 +4243,18 @@ app.post("/api/subscriptions/verify-session", async (req, res) => {
     if (!matchesBillingEmail(account, session.customer_details?.email || session.customer_email)) {
       return res.status(403).json({ error: "Checkout belongs to another billing account." });
     }
+    const terms = verifiedTerms(session, tenantId, account || "");
+    if (!terms) return res.status(402).json({ error: "Unable to verify subscription and workspace." });
+    const { data: stored, error } = await db.from("tenants").update(terms)
+      .eq("id", tenantId).select("id").single();
+    if (error || !stored) return res.status(503).json({ error: "Unable to save verified subscription." });
     const subscription = session.subscription as any;
     const paymentMethod = subscription?.default_payment_method as any;
 
     return res.json({
       success: true,
+      plan: terms.plan,
+      nextBillingDate: terms.next_billing_date,
       subscriptionId: typeof subscription === "string" ? subscription : subscription?.id || null,
       customerId: typeof session.customer === "string" ? session.customer : session.customer?.id || null,
       status: subscription?.status || null,
@@ -4234,23 +4278,19 @@ app.post("/api/subscriptions/verify-session", async (req, res) => {
 // Settings > Billing > Customer portal).
 app.post("/api/subscriptions/billing-portal", async (req, res) => {
   try {
-    const { customerId } = req.body;
-    if (!customerId) {
-      return res.status(400).json({
-        error: "This workspace has no Stripe billing account on file yet — it may predate live billing, or belong to the exempt founder account.",
-      });
-    }
-
+    const tenantId = req.get("x-tenant-id");
+    const db = await teamRequireAdmin(req, res, tenantId);
+    if (!db) return;
     const stripe = getStripe();
-    if (!stripe) {
-      return res.status(400).json({ error: "Live Stripe billing isn't configured on this deployment." });
+    if (!stripe) return res.sendStatus(503);
+    const { data: workspace, error } = await db.from("tenants").select("subscription_id")
+      .eq("id", tenantId).single();
+    if (error || !workspace?.subscription_id) {
+      return res.status(409).json({ error: "This workspace has no linked subscription." });
     }
-
+    const subscription = await stripe.subscriptions.retrieve(workspace.subscription_id);
+    const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
     const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
-    if (typeof customerId !== "string" || !/^cus_[a-zA-Z0-9]+$/.test(customerId)) {
-      return res.status(400).json({ error: "Invalid billing account." });
-    }
-    if (!await teamRequireAdmin(req, res, req.get("x-tenant-id"))) return;
     const customer = await stripe.customers.retrieve(customerId);
     const account = (req as express.Request & { userEmail?: string }).userEmail;
     if (!("email" in customer) || !matchesBillingEmail(account, customer.email)) {
@@ -4312,12 +4352,13 @@ app.post("/api/webmail/verify", async (req, res) => {
       host: smtpHost.trim(),
       port,
       secure: isSecure,
+      requireTLS: !isSecure,
       auth: oauth ? ({ type: "OAuth2", user: oauth.email, accessToken: oauth.accessToken } as any) : password && password.trim() ? {
         user: email.trim(),
         pass: password.trim(),
       } : undefined,
       tls: {
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
       },
       connectionTimeout: 8000,
     });
@@ -4444,11 +4485,12 @@ app.post("/api/webmail/send-test", async (req, res) => {
       host: smtpHost.trim(),
       port,
       secure: isSecure,
+      requireTLS: !isSecure,
       auth: oauth ? ({ type: "OAuth2", user: oauth.email, accessToken: oauth.accessToken } as any) : password && password.trim() ? {
         user: email.trim(),
         pass: password.trim(),
       } : undefined,
-      tls: { rejectUnauthorized: false },
+      tls: { rejectUnauthorized: true },
       connectionTimeout: 10000,
     });
 
@@ -4549,13 +4591,14 @@ app.post("/api/webmail/send-email", async (req, res) => {
         host,
         port,
         secure: isSecure,
+        requireTLS: !isSecure,
         auth: oauth
           ? ({ type: "OAuth2", user: oauth.email, accessToken: oauth.accessToken } as any)
           : {
               user: senderEmail,
               pass: password.trim(),
             },
-        tls: { rejectUnauthorized: false },
+        tls: { rejectUnauthorized: true },
         connectionTimeout: 12000,
       });
 
@@ -4668,7 +4711,7 @@ app.post("/api/webmail/fetch-replies", async (req, res) => {
       secure: String(imapEncryption || "SSL").toUpperCase() !== "STARTTLS",
       auth: oauth ? { user: oauth.email, accessToken: oauth.accessToken } : { user: String(email).trim(), pass: String(password).trim() },
       logger: false,
-      tls: { rejectUnauthorized: false },
+      tls: { rejectUnauthorized: true },
     });
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
@@ -4767,7 +4810,7 @@ app.post("/api/webmail/check-replies", async (req, res) => {
       secure: (imapEncryption || "SSL").toUpperCase() !== "STARTTLS",
       auth: oauth ? { user: oauth.email, accessToken: oauth.accessToken } : { user: email.trim(), pass: password.trim() },
       logger: false,
-      tls: { rejectUnauthorized: false },
+      tls: { rejectUnauthorized: true },
     });
 
     await client.connect();

@@ -77,21 +77,6 @@ import { apiFetch, setApiTenantId } from "../lib/apiClient";
 import { abicAuditDue, abicLeadPatch, callAbicAudit, upsertAbicKnowledge, parseAbicSnapshot } from "../lib/abic";
 import { normalizeIndustry, agentMatchesLead } from "../lib/industryMatch";
 
-// Local key for an in-progress "add another workspace" request (from
-// WorkspaceModal) that survives the full-page redirect to Stripe Checkout
-// and back — mirrors AuthPage's PENDING_SIGNUP_KEY, but for a user who is
-// already signed in and is provisioning an *additional* billed workspace
-// rather than completing sign-up.
-const PENDING_WORKSPACE_KEY = "crm_pending_workspace_v1";
-
-interface PendingWorkspace {
-  name: string;
-  industry: string;
-  currency: string;
-  companyName: string;
-  ownerEmail: string;
-}
-
 export type NavView =
   | "Dashboard"
   | "Leads"
@@ -615,6 +600,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return localStorage.getItem("crm_active_tenant_id_v3") || "";
   });
 
+  const latestTenants = useRef(tenants);
+  latestTenants.current = tenants;
+
   const [isCreateTenantModalOpen, setCreateTenantModalOpen] = useState(false);
 
   const activeTenant = useMemo(() => {
@@ -622,7 +610,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [tenants, activeTenantId]);
 
   // Intelligence suite (Industry Agents, AI Copilot, AI writing) = Pro tier.
-  const hasIntelligence = planHasIntelligence(activeTenant?.plan, activeTenant?.ownerEmail);
+  const hasIntelligence = !["canceled", "past_due"].includes(activeTenant?.subscriptionStatus || "") && planHasIntelligence(activeTenant?.plan, activeTenant?.ownerEmail);
   const [passwordGate, setPasswordGate] = useState<"invite" | "recovery" | null>(null);
   const clearPasswordGate = () => setPasswordGate(null);
   // Returning from "Sign in with Microsoft" (full-page redirect): land on
@@ -1933,7 +1921,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const supabase = getSupabaseAuthClient();
     let cancelled = false;
 
+    let generation = 0;
     const hydrateFromSession = async (sessionUser: { id: string; email?: string; user_metadata?: any } | null) => {
+      const request = ++generation;
       // Invited teammates arrive with no password: make them choose one first.
       if (sessionUser?.user_metadata?.needs_password === true) setPasswordGate((g) => g || "invite");
       if (!sessionUser || !sessionUser.email) {
@@ -1976,15 +1966,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // before it landed) one more chance to actually land there. Without
       // this, a real workspace that only exists in local cache would be
       // wiped out below the moment fetchMyTenantsFull() comes back empty.
-      if (hasPendingTenantCreations()) {
-        await flushPendingTenantCreations();
-        if (cancelled) return;
+      if (hasPendingTenantCreations(sessionUser.email)) {
+        await flushPendingTenantCreations(sessionUser.email);
+        if (cancelled || generation !== request) return;
       }
 
       const myTenants = await fetchMyTenantsFull();
-      if (cancelled) return;
+      if (cancelled || generation !== request) return;
 
-      if (myTenants === null) {
+      if (myTenants === null || (!myTenants.length && hasPendingTenantCreations(sessionUser.email))) {
+        // Never display another user's offline workspace after an account switch.
+        const available = latestTenants.current.filter(t => t.members?.some(m => m.userId === sessionUser.id));
+        setTenants(available);
+        setActiveTenantId(prev => available.some(t => t.id === prev) ? prev : available[0]?.id || "");
         // The fetch itself failed (offline, a transient Supabase error,
         // etc.) — this is NOT the same as "this user has zero workspaces".
         // Keep whatever is already in local state/localStorage rather than
@@ -2000,12 +1994,6 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void apiFetch("/api/team/accept", { method: "POST" }).catch(() => {});
         setTenants(myTenants);
         setActiveTenantId((prev) => (myTenants.some((t) => t.id === prev) ? prev : myTenants[0].id));
-      } else if (hasPendingTenantCreations()) {
-        // Supabase genuinely has no rows for this user *yet*, but there's a
-        // workspace creation still queued for retry (its RPC call hasn't
-        // succeeded even after the flush attempt above, likely because the
-        // network is down right now). Keep the locally cached workspace
-        // instead of showing an empty shell — it will keep retrying.
       } else {
         // Signed in, confirmed zero workspaces, and nothing pending. This
         // used to just show an empty shell — but that shell looked and
@@ -2025,13 +2013,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (async () => {
       const { data } = await supabase.auth.getSession();
       if (cancelled) return;
-      await hydrateFromSession(data.session?.user || null);
+      if (generation === 0) await hydrateFromSession(data.session?.user || null);
       if (!cancelled) setIsBootstrapping(false);
     })();
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY") setPasswordGate("recovery");
       if (event === "SIGNED_OUT") setPasswordGate(null);
+      if (event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") return;
       void hydrateFromSession(session?.user || null);
     });
 
@@ -2042,107 +2031,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Handles the return trip from Stripe Checkout for a signed-in user who
-  // was adding an *additional* workspace via WorkspaceModal (as opposed to
-  // AuthPage's own sign-up flow, which handles its own redirect). Stripe
-  // redirects here with ?subscription=success&session_id=... or
-  // ?subscription=cancelled — a full page reload, so the modal's React
-  // state doesn't survive it; the pending workspace details saved to
-  // localStorage right before the redirect are what let this finish the
-  // job. Waits for session bootstrap to finish first so currentUser/tenants
-  // are populated before creating the new one, and only ever runs once.
-  const SUBSCRIPTION_PLAN_LOOKUP: Record<string, (typeof SUBSCRIPTION_PLANS)[number]> = Object.fromEntries(SUBSCRIPTION_PLANS.map((p) => [p.id, p]));
-  const hasProcessedWorkspaceRedirectRef = useRef(false);
-  useEffect(() => {
-    if (isBootstrapping || hasProcessedWorkspaceRedirectRef.current) return;
-
-    const params = new URLSearchParams(window.location.search);
-    const subscriptionParam = params.get("subscription");
-    if (!subscriptionParam) return;
-
-    const pendingRaw = localStorage.getItem(PENDING_WORKSPACE_KEY);
-    if (!pendingRaw) return;
-
-    hasProcessedWorkspaceRedirectRef.current = true;
-    // Scrub the query string so a refresh doesn't reprocess a stale result.
-    window.history.replaceState({}, "", window.location.pathname);
-
-    if (subscriptionParam === "cancelled") {
-      localStorage.removeItem(PENDING_WORKSPACE_KEY);
-      return;
-    }
-
-    if (subscriptionParam !== "success") return;
-
-    let pending: PendingWorkspace;
-    try {
-      pending = JSON.parse(pendingRaw);
-    } catch {
-      localStorage.removeItem(PENDING_WORKSPACE_KEY);
-      return;
-    }
-
-    const sessionId = params.get("session_id");
-
-    (async () => {
-      let subscriptionId: string | undefined;
-      let stripeCustomerId: string | undefined;
-      let cardLast4: string | undefined;
-      let cardBrand: string | undefined;
-
-      if (sessionId) {
-        try {
-          const verifyRes = await apiFetch("/api/subscriptions/verify-session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionId }),
-          });
-          if (verifyRes.status === 402 || verifyRes.status === 403) {
-            window.alert("Unable to confirm payment for this account. Contact support before retrying checkout.");
-            return;
-          }
-          const verifyData = await verifyRes.json();
-          subscriptionId = verifyData.subscriptionId || undefined;
-          stripeCustomerId = verifyData.customerId || undefined;
-          cardLast4 = verifyData.cardLast4 || undefined;
-          cardBrand = verifyData.cardBrand || undefined;
-        } catch (err) {
-          // The card was still charged/confirmed on Stripe's side regardless
-          // — proceed with provisioning even if this lookup failed, rather
-          // than leaving the paying customer stuck with no new workspace.
-          console.error(err);
-        }
-      }
-
-      const created = createTenant({
-        name: pending.name,
-        industry: pending.industry,
-        currency: pending.currency,
-        companyName: pending.companyName,
-        ownerEmail: pending.ownerEmail,
-        plan: PLATFORM_PLAN.id,
-        subscriptionId,
-        stripeCustomerId,
-        cardLast4,
-        cardBrand,
-      });
-      switchTenant(created.id);
-      localStorage.removeItem(PENDING_WORKSPACE_KEY);
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isBootstrapping]);
-
-  // Return trip from Stripe for an *existing* workspace changing plan
-  // (Growth -> Pro). The plan is applied only now, after payment, never
-  // before. If the server has Stripe configured and the session_id doesn't
-  // verify as paid, the upgrade is refused.
+  // Only an authenticated, verified server response can update the local plan.
   const hasProcessedUpgradeRedirectRef = useRef(false);
   useEffect(() => {
     if (isBootstrapping || hasProcessedUpgradeRedirectRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const subscriptionParam = params.get("subscription");
     if (!subscriptionParam) return;
-    if (localStorage.getItem(PENDING_WORKSPACE_KEY)) return; // new-workspace flow owns this redirect
     const raw = localStorage.getItem(PENDING_UPGRADE_KEY);
     if (!raw) return;
 
@@ -2162,34 +2057,28 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const sessionId = params.get("session_id");
     (async () => {
-      let customerId: string | undefined;
-      let subscriptionId: string | undefined;
-      if (sessionId) {
-        try {
-          const r = await apiFetch("/api/subscriptions/verify-session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionId }),
-          });
-          const d = await r.json().catch(() => ({}));
-          if (r.status === 402 || r.status === 403) {
-            window.alert("Unable to confirm payment for this account. Contact support before retrying checkout.");
-            return;
-          }
-          customerId = d.customerId || undefined;
-          subscriptionId = d.subscriptionId || undefined;
-        } catch {
-          /* Stripe lookup unavailable -- the Payment Link itself already took the card */
-        }
+      try {
+        if (!sessionId) throw new Error();
+        const result = await apiFetch("/api/subscriptions/verify-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Tenant-Id": pending.tenantId },
+          body: JSON.stringify({ sessionId }),
+        });
+        const data = await result.json();
+        const target = SUBSCRIPTION_PLANS.find(p => p.id === data.plan);
+        if (!result.ok || !data.success || !target || !data.subscriptionId) throw new Error();
+        updateTenant(pending.tenantId, {
+          plan: target.id,
+          subscriptionStatus: data.status,
+          subscriptionPrice: target.monthlyPrice,
+          seatsAllocated: target.seats,
+          subscriptionId: data.subscriptionId,
+          stripeCustomerId: data.customerId,
+          nextBillingDate: data.nextBillingDate,
+        });
+      } catch {
+        window.alert("We could not confirm your subscription. Contact support before retrying checkout.");
       }
-      const target = SUBSCRIPTION_PLAN_LOOKUP[pending.plan];
-      updateTenant(pending.tenantId, {
-        plan: pending.plan as any,
-        subscriptionStatus: "active",
-        ...(target ? { subscriptionPrice: target.monthlyPrice, seatsAllocated: target.seats } : {}),
-        ...(customerId ? { stripeCustomerId: customerId } : {}),
-        ...(subscriptionId ? { subscriptionId } : {}),
-      });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isBootstrapping]);

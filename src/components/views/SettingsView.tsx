@@ -1,3 +1,4 @@
+import { isProtected, protectCredential } from "../../lib/protectCredential";
 import { mailPresets } from "../../lib/mailPresets";
 import React, { useState, useEffect } from "react";
 import { useCRM } from "../../context/CRMContext";
@@ -42,7 +43,6 @@ import { ROLE_LABELS, UserRole } from "../../types";
 import {
   VISIBLE_SUBSCRIPTION_PLANS,
   PLATFORM_PLAN,
-  getPaymentLinkUrlForPlan,
   getSelectablePlansForEmail,
   FOUNDER_EMAIL,
   beginPaidUpgrade,
@@ -448,15 +448,17 @@ export const SettingsView: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          apiKey: stripeSecretKey.trim(),
+          secretKey: stripeSecretKey.trim(),
           publishableKey: stripePublishableKey.trim(),
         }),
       });
       const data = await res.json();
       setStripeVerifyResult(data);
       if (data.success) {
+        const saved = await protectCredential(stripeSecretKey.trim());
+        setStripeSecretKey(saved);
         updateStripeConfig({
-          secretKey: stripeSecretKey.trim(),
+          secretKey: saved,
           publishableKey: stripePublishableKey.trim(),
           status: "connected",
           isLiveMode: data.isLiveMode,
@@ -475,16 +477,24 @@ export const SettingsView: React.FC = () => {
   };
 
   // Save Stripe Config
-  const handleSaveStripe = (e: React.FormEvent) => {
+  const handleSaveStripe = async (e: React.FormEvent) => {
     e.preventDefault();
+    let saved: string;
+    try {
+      saved = await protectCredential(stripeSecretKey.trim());
+    } catch {
+      setStripeVerifyResult({ success: false, error: "Could not secure the key. Ask a workspace administrator to save it." });
+      return;
+    }
+    setStripeSecretKey(saved);
     updateStripeConfig({
-      secretKey: stripeSecretKey.trim(),
+      secretKey: saved,
       publishableKey: stripePublishableKey.trim(),
       currency: stripeCurrency,
       accountName: stripeAccountName.trim(),
       isEnabled: true,
       status: stripeSecretKey.trim() ? "connected" : "unconfigured",
-      isLiveMode: stripeSecretKey.startsWith("sk_live_"),
+      isLiveMode: isProtected(stripeSecretKey) ? stripeCfg.isLiveMode : stripeSecretKey.startsWith("sk_live_"),
     });
     addAuditLogEntry("Updated Stripe configuration", `Account: ${stripeAccountName.trim() || "Unnamed"}`, "billing");
     setStripeSaveSuccess(true);
@@ -686,7 +696,7 @@ export const SettingsView: React.FC = () => {
 
   // Save Webmail Config (for whichever mailbox is currently selected --
   // creates a new one if the workspace has none configured yet)
-  const handleSaveWebmail = (e: React.FormEvent) => {
+  const handleSaveWebmail = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload = {
       label: mailLabel.trim() || undefined,
@@ -705,6 +715,26 @@ export const SettingsView: React.FC = () => {
       replyTo: mailEmail.trim(),
       status: useMs || mailPassword.trim() ? "connected" : "unconfigured",
     };
+    if (isProtected(payload.password) && (
+      payload.email !== mailCfg.email || payload.smtpHost !== mailCfg.smtpHost ||
+      payload.smtpPort !== mailCfg.smtpPort || payload.imapHost !== mailCfg.imapHost ||
+      payload.imapPort !== mailCfg.imapPort
+    )) {
+      setMailVerifyResult({ success: false, error: "Re-enter your password after changing the mailbox or server." });
+      return;
+    }
+    if (payload.password) {
+      try {
+        payload.password = await protectCredential(payload.password, {
+          email: payload.email, smtpHost: payload.smtpHost, smtpPort: payload.smtpPort,
+          imapHost: payload.imapHost, imapPort: payload.imapPort,
+        });
+        setMailPassword(payload.password);
+      } catch {
+        setMailVerifyResult({ success: false, error: "Could not secure the mailbox password. Ask a workspace administrator to save it." });
+        return;
+      }
+    }
     if (selectedMailboxId) {
       updateWebmailConfig(selectedMailboxId, payload);
     } else {
@@ -764,8 +794,12 @@ export const SettingsView: React.FC = () => {
     // when the user returns from Stripe with ?subscription=success. The
     // founder account is exempt (always active, no card needed).
     const isFounder = (activeTenant?.ownerEmail || "").trim().toLowerCase() === FOUNDER_EMAIL.toLowerCase();
-    if (newPlan === "Pro" && activeTenant?.plan !== "Pro" && !isFounder) {
-      beginPaidUpgrade(activeTenantId, activeTenant?.ownerEmail || "", "Pro");
+    if (activeTenant?.subscriptionId && !isFounder) {
+      await handleManagePaymentMethod();
+      return;
+    }
+    if (!isFounder) {
+      beginPaidUpgrade(activeTenantId, activeTenant?.ownerEmail || "", newPlan);
       return;
     }
     setIsUpdatingTier(true);
@@ -800,15 +834,10 @@ export const SettingsView: React.FC = () => {
   // Stripe account) so the workspace owner can add a new card, change their
   // default payment method, update billing details, or pull past invoices
   // themselves — this is the real, live control; nothing here fakes success.
-  // Most workspaces pay through the platform Payment Link (no
-  // STRIPE_SECRET_KEY needed) rather than an API-created Checkout Session,
-  // so they have no stripeCustomerId on file and the Billing Portal isn't
-  // reachable for them yet — send them back to the same Payment Link
-  // instead of a dead end.
   const handleManagePaymentMethod = async () => {
     setBillingPortalError(null);
-    if (!activeTenant?.stripeCustomerId) {
-      window.location.href = getPaymentLinkUrlForPlan(activeTenant?.plan);
+    if (!activeTenant?.subscriptionId) {
+      beginPaidUpgrade(activeTenantId, activeTenant?.ownerEmail || "", activeTenant?.plan || "Growth");
       return;
     }
 
@@ -1221,9 +1250,9 @@ export const SettingsView: React.FC = () => {
                   <div className="font-bold text-white text-xs flex items-center gap-2">
                     Gateway Mode:{" "}
                     <span className={stripeSecretKey ? "text-emerald-400" : "text-slate-400"}>
-                      {stripeSecretKey.startsWith("sk_live_")
+                      {(isProtected(stripeSecretKey) ? stripeCfg.isLiveMode : stripeSecretKey.startsWith("sk_live_"))
                         ? "Live Merchant Production"
-                        : stripeSecretKey.startsWith("sk_test_")
+                        : isProtected(stripeSecretKey) || stripeSecretKey.startsWith("sk_test_")
                         ? "Stripe Test Mode (Real API Handshake)"
                         : "Demo / Simulated Gateway"}
                     </span>
@@ -1289,8 +1318,9 @@ export const SettingsView: React.FC = () => {
                     <input
                       type={showStripeSecret ? "text" : "password"}
                       placeholder="sk_test_51... or sk_live_51..."
-                      value={stripeSecretKey}
-                      onChange={(e) => setStripeSecretKey(e.target.value)}
+                      value={isProtected(stripeSecretKey) ? "••••••••" : stripeSecretKey}
+                      onFocus={(e) => { if (isProtected(stripeSecretKey)) e.currentTarget.select(); }}
+                      onChange={(e) => setStripeSecretKey(e.target.value.replace(/^••••••••/, ""))}
                       className="w-full pl-3 pr-10 py-2 bg-[#121418] border border-[#2d323f] text-white rounded-lg focus:outline-none focus:border-teal-400 font-mono text-xs"
                     />
                     <button
@@ -1619,8 +1649,9 @@ export const SettingsView: React.FC = () => {
                     <input
                       type={showMailPassword ? "text" : "password"}
                       placeholder="Enter mailbox password or app password"
-                      value={mailPassword}
-                      onChange={(e) => setMailPassword(e.target.value)}
+                      value={isProtected(mailPassword) ? "••••••••" : mailPassword}
+                      onFocus={(e) => { if (isProtected(mailPassword)) e.currentTarget.select(); }}
+                      onChange={(e) => setMailPassword(e.target.value.replace(/^••••••••/, ""))}
                       className="w-full pl-3 pr-10 py-2 bg-[#121418] border border-[#2d323f] text-white rounded-lg focus:outline-none focus:border-teal-400"
                     />
                     <button
@@ -2145,7 +2176,7 @@ export const SettingsView: React.FC = () => {
                   ) : (
                     <>
                       <CreditCard className="w-3 h-3" />
-                      <span>{activeTenant?.stripeCustomerId ? "Manage Payment Method" : "Pay / Update Card via Stripe"}</span>
+                      <span>{activeTenant?.subscriptionId ? "Manage Payment Method" : "Pay / Update Card via Stripe"}</span>
                     </>
                   )}
                 </button>

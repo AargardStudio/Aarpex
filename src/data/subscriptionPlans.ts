@@ -88,37 +88,10 @@ export function getSelectablePlansForEmail(email: string | undefined | null): Su
   return VISIBLE_SUBSCRIPTION_PLANS.filter((p) => p.id !== "Pro");
 }
 
-/**
- * Stripe-hosted Payment Link for the platform's own $29/mo AarPex
- * subscription — this is the permanent, primary way every non-founder
- * sign-up / new workspace pays and starts its trial. It is a deliberate,
- * standing choice (not a stand-in for the API-driven Checkout Session flow):
- * it needs no STRIPE_SECRET_KEY at all, since Stripe hosts the page itself,
- * so it keeps working regardless of whether a secret key is ever configured
- * on this deployment. Do not route sign-up/new-workspace checkout back
- * through /api/subscriptions/checkout — this link is the one to keep using.
- *
- * IMPORTANT — one-time Stripe Dashboard setup for this to round-trip back
- * into the app: open this Payment Link in the Stripe Dashboard -> "After
- * payment" -> "Redirect customers to a specific page", and set the URL to
- *   https://aarpex.aarbook.com/app/?subscription=success&session_id={CHECKOUT_SESSION_ID}
- * (Stripe substitutes {CHECKOUT_SESSION_ID} automatically.) If a
- * STRIPE_SECRET_KEY is ever added later, that session_id lets
- * /api/subscriptions/verify-session pull back the real customer/
- * subscription/card details for the record — but the app provisions the
- * workspace on `subscription=success` alone either way, so this stays
- * fully functional with or without a secret key.
- */
+// Both Stripe Payment Links must return to /app/?subscription=success&session_id={CHECKOUT_SESSION_ID}.
+// The API confirms the session, owner, workspace and subscription before updating billing.
 export const PLATFORM_PAYMENT_LINK_URL = "https://buy.stripe.com/8x200j30d3EbdgS84f8Ra07";
 
-/**
- * Stripe-hosted Payment Link for the $99/mo Pro plan — the same
- * no-STRIPE_SECRET_KEY-required mechanism as PLATFORM_PAYMENT_LINK_URL
- * above, just for the Pro tier. Needs the same one-time Stripe Dashboard
- * "After payment" redirect setup pointed back at
- * https://aarpex.aarbook.com/app/?subscription=success&session_id={CHECKOUT_SESSION_ID}
- * for the round-trip back into the app to work.
- */
 export const PRO_PAYMENT_LINK_URL = "https://buy.stripe.com/14AeVd8kxeiPfp05W78Ra08";
 
 /** Every visible plan's real Stripe Payment Link, keyed by plan id. Plans
@@ -135,14 +108,7 @@ export function getPaymentLinkUrlForPlan(planId: string | undefined | null): str
   return (planId && PLAN_PAYMENT_LINKS[planId as SubscriptionPlan["id"]]) || PLATFORM_PAYMENT_LINK_URL;
 }
 
-/**
- * Builds the Payment Link URL for one specific sign-up/workspace attempt —
- * pre-fills the email on Stripe's hosted page and stamps a
- * `client_reference_id` so the payment can be matched back to this pending
- * record by hand in the Stripe Dashboard (Payments -> a given charge) while
- * no secret key is configured for automatic server-side verification.
- * `planId` picks which plan's Payment Link to use (defaults to Growth).
- */
+// Stripe returns the client reference to the server for workspace matching.
 export function buildPlatformPaymentLinkUrl(email: string, referenceId: string, planId?: string): string {
   const params = new URLSearchParams({
     prefilled_email: email,

@@ -73,9 +73,9 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
     enableQrCode: true,
   });
 
-  // Load Stripe configuration from backend on mount
+  const merchantKey = activeTenant?.stripeConfig?.secretKey || "";
   useEffect(() => {
-    apiFetch("/api/stripe/status")
+    apiFetch("/api/stripe/status", { headers: { "X-Stripe-Secret-Key": merchantKey } })
       .then((res) => res.json())
       .then((data) => {
         setStripeStatus(data);
@@ -83,7 +83,7 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
       .catch((err) => {
         console.error("Failed to check Stripe status:", err);
       });
-  }, []);
+  }, [merchantKey]);
 
   // Update theme when changed
   const handleThemeChange = (newTheme: InvoiceTemplateTheme) => {
@@ -103,7 +103,7 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
     try {
       const response = await apiFetch("/api/stripe/create-invoice", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-Stripe-Secret-Key": merchantKey, "Content-Type": "application/json" },
         body: JSON.stringify({
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
@@ -152,7 +152,7 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
     try {
       const response = await apiFetch("/api/stripe/create-payment-link", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-Stripe-Secret-Key": merchantKey, "Content-Type": "application/json" },
         body: JSON.stringify({
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
@@ -193,7 +193,7 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
     try {
       const response = await apiFetch("/api/stripe/sync-status", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-Stripe-Secret-Key": merchantKey, "Content-Type": "application/json" },
         body: JSON.stringify({
           stripeInvoiceId: invoice.stripeInvoiceId,
         }),
@@ -367,7 +367,7 @@ export const InvoiceTemplateView: React.FC<InvoiceTemplateViewProps> = ({
                       : "bg-slate-800 text-slate-300 border border-slate-700"
                   }`}
                 >
-                  {stripeStatus?.isConfigured ? "Live Mode Ready" : "Simulation Mode"}
+                  {stripeStatus?.isConfigured ? "Live Mode Ready" : "Connect Stripe in Settings"}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
