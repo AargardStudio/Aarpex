@@ -1,3 +1,4 @@
+import { csv, fromCsv, timeAgo } from "../../lib/agentDisplay";
 import React, { useState } from "react";
 import { useCRM } from "../../context/CRMContext";
 import { GroupPicker, GroupChip } from "../leads/LeadGroupsModal";
@@ -43,33 +44,6 @@ import { INDUSTRIES } from "../../data/industries";
 import { agentMatchesLead, normalizeIndustry, sanitizeIndustryText, summarizeIndustryUsage, findCloseIndustryMatches, IndustryUsage } from "../../lib/industryMatch";
 import { AI_PROVIDER_MODELS, AI_PROVIDER_LABELS, defaultModelFor } from "../../lib/aiProviders";
 import { AGENT_NATURES, AGENT_NATURE_DESCRIPTIONS, MBTI_TYPES, MBTI_INFO } from "../../lib/agentPersonality";
-
-function csv(list: string[] | undefined): string {
-  return (list || []).join(", ");
-}
-
-function fromCsv(value: string): string[] {
-  return value
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
-}
-
-// Plain-language relative time -- "3 minutes ago", not an ISO timestamp.
-// Used only for the honest monitoring status readout below; this is
-// display-only and never fed back into any comparison logic.
-function timeAgo(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const ms = Date.now() - new Date(iso).getTime();
-  if (ms < 0 || Number.isNaN(ms)) return "just now";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"} ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-  const days = Math.floor(hours / 24);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
-}
 
 const CHANNELS: PreferredOutreachChannel[] = ["Email", "WhatsApp", "Call", "Mixed"];
 

@@ -1,3 +1,4 @@
+import { getLeadRating } from "../../lib/leadRating";
 import { AbicAuditPanel } from "./AbicAuditPanel";
 import { WHATSAPP_COMING_SOON } from "../../data/featureFlags";
 import { LeadDetailsEditor } from "./LeadDetailsEditor";
@@ -74,12 +75,6 @@ const socialIconFor = (platform: string): { Icon: typeof Instagram; className: s
   if (p.includes("linkedin")) return { Icon: Linkedin, className: "text-sky-700" };
   if (p.includes("twitter") || p === "x" || p.includes("x /")) return { Icon: Twitter, className: "text-slate-800" };
   return { Icon: Globe2, className: "text-slate-500" };
-};
-
-const getLeadRating = (leadScore: number): "Hot" | "Warm" | "Cold" => {
-  if (leadScore >= 75) return "Hot";
-  if (leadScore >= 45) return "Warm";
-  return "Cold";
 };
 
 export const LeadProfileDrawer: React.FC = () => {

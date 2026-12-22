@@ -1,3 +1,4 @@
+import { FREQUENCY_DAYS } from "../../lib/campaignFrequency";
 import React, { useMemo, useState } from "react";
 import { useCRM } from "../../context/CRMContext";
 import { EmailCampaign, EmailFrequency, EmailCampaignTechnique, EmailStep, EmailStepDeliveryResult, SalesTechnique, CampaignOptions } from "../../types";
@@ -34,14 +35,6 @@ import {
 // ----------------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------------
-const FREQUENCY_DAYS: Record<EmailFrequency, number> = {
-  Daily: 1,
-  Weekly: 7,
-  Biweekly: 14,
-  Monthly: 30,
-  Custom: 7,
-};
-
 const TECHNIQUE_META: Record<
   SalesTechnique,
   { label: string; description: string; icon: React.ElementType; color: string }

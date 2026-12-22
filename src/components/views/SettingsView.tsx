@@ -1,3 +1,4 @@
+import { mailPresets } from "../../lib/mailPresets";
 import React, { useState, useEffect } from "react";
 import { useCRM } from "../../context/CRMContext";
 import { FounderDashboardCard } from "../settings/FounderDashboardCard";
@@ -427,33 +428,15 @@ export const SettingsView: React.FC = () => {
   };
 
   // Provider presets helper
-  const applyMailPreset = (preset: "hostinger" | "gmail" | "outlook" | "cpanel" | "custom") => {
+  const applyMailPreset = (preset: keyof typeof mailPresets | "custom") => {
     setMailProvider(preset);
-    if (preset === "hostinger") {
-      setSmtpHost("smtp.hostinger.com");
-      setSmtpPort(465);
-      setSmtpEncryption("SSL");
-      setImapHost("imap.hostinger.com");
-      setImapPort(993);
-    } else if (preset === "cpanel") {
-      setSmtpHost("mail.yourdomain.com");
-      setSmtpPort(465);
-      setSmtpEncryption("SSL");
-      setImapHost("mail.yourdomain.com");
-      setImapPort(993);
-    } else if (preset === "gmail") {
-      setSmtpHost("smtp.gmail.com");
-      setSmtpPort(587);
-      setSmtpEncryption("STARTTLS");
-      setImapHost("imap.gmail.com");
-      setImapPort(993);
-    } else if (preset === "outlook") {
-      setSmtpHost("smtp.office365.com");
-      setSmtpPort(587);
-      setSmtpEncryption("STARTTLS");
-      setImapHost("outlook.office365.com");
-      setImapPort(993);
-    }
+    if (preset === "custom") return;
+    const [smtp, port, encryption, imap] = mailPresets[preset];
+    setSmtpHost(smtp);
+    setSmtpPort(port);
+    setSmtpEncryption(encryption);
+    setImapHost(imap);
+    setImapPort(993);
   };
 
   // Verify Stripe Key via Backend

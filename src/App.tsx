@@ -3,30 +3,6 @@ import { CRMProvider, useCRM } from "./context/CRMContext";
 import { Sidebar } from "./components/common/Sidebar";
 import { Header } from "./components/common/Header";
 import { Footer } from "./components/common/Footer";
-import { DashboardView } from "./components/views/DashboardView";
-import { LeadsView } from "./components/views/LeadsView";
-import { DealsView } from "./components/views/DealsView";
-import { PipelinesView } from "./components/views/PipelinesView";
-import { ActivitiesView } from "./components/views/ActivitiesView";
-import { TasksView } from "./components/views/TasksView";
-import { InvoicesView } from "./components/views/InvoicesView";
-import { PaymentsView } from "./components/views/PaymentsView";
-import { RevenueView } from "./components/views/RevenueView";
-import { StripeView } from "./components/views/StripeView";
-import { AiInsightsView } from "./components/views/AiInsightsView";
-import { EmailMarketingView } from "./components/views/EmailMarketingView";
-import { ProductsView } from "./components/views/ProductsView";
-import { CeoNotesView } from "./components/views/CeoNotesView";
-import { CampaignSequencesView } from "./components/views/CampaignSequencesView";
-import { InboxView } from "./components/views/InboxView";
-import { WhatsAppView } from "./components/views/WhatsAppView";
-import { ReportsView } from "./components/views/ReportsView";
-import { SettingsView } from "./components/views/SettingsView";
-import { KnowledgeBaseView } from "./components/views/KnowledgeBaseView";
-import { IndustryAgentsView } from "./components/views/IndustryAgentsView";
-import { AgentApprovalsView } from "./components/views/AgentApprovalsView";
-import { FileManagerView } from "./components/views/FileManagerView";
-import { InstructionsView } from "./components/views/InstructionsView";
 import { LeadProfileDrawer } from "./components/leads/LeadProfileDrawer";
 import { QuickCreateModal } from "./components/modals/QuickCreateModal";
 import { UserAccessControlModal } from "./components/auth/UserAccessControlModal";
@@ -37,6 +13,33 @@ import { WhatsAppComposeModal } from "./components/modals/WhatsAppComposeModal";
 import { FloatingAIChat } from "./components/common/FloatingAIChat";
 import { SetPasswordGate } from "./components/auth/SetPasswordGate";
 import { UpgradePrompt, UpgradeModal } from "./components/common/UpgradeGate";
+
+import { ViewBoundary } from "./components/common/ViewBoundary";
+
+const DashboardView = React.lazy(() => import("./components/views/DashboardView").then(m => ({ default: m.DashboardView })));
+const LeadsView = React.lazy(() => import("./components/views/LeadsView").then(m => ({ default: m.LeadsView })));
+const DealsView = React.lazy(() => import("./components/views/DealsView").then(m => ({ default: m.DealsView })));
+const PipelinesView = React.lazy(() => import("./components/views/PipelinesView").then(m => ({ default: m.PipelinesView })));
+const ActivitiesView = React.lazy(() => import("./components/views/ActivitiesView").then(m => ({ default: m.ActivitiesView })));
+const TasksView = React.lazy(() => import("./components/views/TasksView").then(m => ({ default: m.TasksView })));
+const InvoicesView = React.lazy(() => import("./components/views/InvoicesView").then(m => ({ default: m.InvoicesView })));
+const PaymentsView = React.lazy(() => import("./components/views/PaymentsView").then(m => ({ default: m.PaymentsView })));
+const RevenueView = React.lazy(() => import("./components/views/RevenueView").then(m => ({ default: m.RevenueView })));
+const StripeView = React.lazy(() => import("./components/views/StripeView").then(m => ({ default: m.StripeView })));
+const AiInsightsView = React.lazy(() => import("./components/views/AiInsightsView").then(m => ({ default: m.AiInsightsView })));
+const EmailMarketingView = React.lazy(() => import("./components/views/EmailMarketingView").then(m => ({ default: m.EmailMarketingView })));
+const ProductsView = React.lazy(() => import("./components/views/ProductsView").then(m => ({ default: m.ProductsView })));
+const CeoNotesView = React.lazy(() => import("./components/views/CeoNotesView").then(m => ({ default: m.CeoNotesView })));
+const CampaignSequencesView = React.lazy(() => import("./components/views/CampaignSequencesView").then(m => ({ default: m.CampaignSequencesView })));
+const InboxView = React.lazy(() => import("./components/views/InboxView").then(m => ({ default: m.InboxView })));
+const WhatsAppView = React.lazy(() => import("./components/views/WhatsAppView").then(m => ({ default: m.WhatsAppView })));
+const ReportsView = React.lazy(() => import("./components/views/ReportsView").then(m => ({ default: m.ReportsView })));
+const SettingsView = React.lazy(() => import("./components/views/SettingsView").then(m => ({ default: m.SettingsView })));
+const KnowledgeBaseView = React.lazy(() => import("./components/views/KnowledgeBaseView").then(m => ({ default: m.KnowledgeBaseView })));
+const IndustryAgentsView = React.lazy(() => import("./components/views/IndustryAgentsView").then(m => ({ default: m.IndustryAgentsView })));
+const AgentApprovalsView = React.lazy(() => import("./components/views/AgentApprovalsView").then(m => ({ default: m.AgentApprovalsView })));
+const FileManagerView = React.lazy(() => import("./components/views/FileManagerView").then(m => ({ default: m.FileManagerView })));
+const InstructionsView = React.lazy(() => import("./components/views/InstructionsView").then(m => ({ default: m.InstructionsView })));
 
 const CRMMainContent: React.FC = () => {
   const {
@@ -171,7 +174,11 @@ const CRMMainContent: React.FC = () => {
         {/* Scrollable View Canvas */}
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 bg-[#0f1115] custom-scrollbar flex flex-col justify-between">
           <div className="mx-auto max-w-7xl w-full flex-1">
-            {renderActiveView()}
+            <ViewBoundary key={activeNav}>
+              <React.Suspense fallback={<p role="status" className="p-4 text-slate-400">Loading {activeNav}...</p>}>
+                {renderActiveView()}
+              </React.Suspense>
+            </ViewBoundary>
           </div>
           <div className="mx-auto max-w-7xl w-full">
             <Footer />
