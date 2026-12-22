@@ -23,6 +23,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: "2.21.4",
+    date: "2026-12-23",
+    headline: "Workspace billing and mailbox protection",
+    tagline: "Invoices use the Stripe account connected to your workspace.",
+    highlights: [
+      { title: "Secure saved keys", description: "Administrators can save existing Stripe keys and mailbox passwords again to encrypt them." },
+      { title: "Subscription checks", description: "AarPex checks the workspace and plan with Stripe before confirming an upgrade." },
+    ],
+  },
+  {
     version: "2.21.3",
     date: "2026-12-22",
     headline: "Smaller initial download and stronger billing checks",

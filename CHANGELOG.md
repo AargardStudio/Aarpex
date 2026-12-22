@@ -13,6 +13,14 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.21.4] - 2026-12-23
+
+- Confirm checkout sessions with Stripe before updating workspace billing and verify signed subscription events.
+- Separate merchant invoicing from platform billing, protect new Stripe and mail secrets, and verify mail server certificates.
+- Filter workspace retries by signed-in account and recheck membership on AI, mail and Stripe requests.
+- Add billing migration 0037, PostgreSQL isolation tests, dependency updates and a GitHub Actions production deployment gate.
+
+
 ## [2.21.3] - 2026-12-22
 
 - Require hosted authentication configuration and Stripe workspace membership. Check billing identity before returning session details or opening the customer portal.
