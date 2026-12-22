@@ -23,6 +23,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: "2.21.5",
+    date: "2026-12-23",
+    headline: "Server startup fix",
+    tagline: "Mail processing loads when needed.",
+    highlights: [
+      { title: "API reliability", description: "Resolved a server startup problem introduced with the mail parser update." },
+    ],
+  },
+  {
     version: "2.21.4",
     date: "2026-12-23",
     headline: "Workspace billing and mailbox protection",

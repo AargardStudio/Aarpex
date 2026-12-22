@@ -12,7 +12,6 @@ import { GoogleGenAI } from "@google/genai";
 import Stripe from "stripe";
 import nodemailer from "nodemailer";
 import { ImapFlow } from "imapflow";
-import { simpleParser } from "mailparser";
 import { createClient } from "@supabase/supabase-js";
 import { registerIntegrationApi } from "./integrationApi";
 import { registerConnectApi } from "./connectApi";
@@ -4732,6 +4731,8 @@ app.post("/api/webmail/fetch-replies", async (req, res) => {
           let subject = (env as any).envelope?.subject || "";
           let date = (env as any).envelope?.date ? new Date((env as any).envelope.date).toISOString() : checkedAt;
           if (full && (full as any).source) {
+            // Use the ESM export to keep the patched ESM-only DOM dependency loadable on Vercel.
+            const { simpleParser } = await import("mailparser");
             const parsed = await simpleParser((full as any).source);
             text = stripQuoted(parsed.text || "");
             subject = parsed.subject || subject;

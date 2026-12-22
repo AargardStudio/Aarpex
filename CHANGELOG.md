@@ -13,6 +13,11 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.21.5] - 2026-12-23
+
+- Use the ESM mail parser entry point to restore serverless startup. Test the compiled server and HTML parsing with CommonJS-to-ESM interop disabled in CI.
+
+
 ## [2.21.4] - 2026-12-23
 
 - Confirm checkout sessions with Stripe before updating workspace billing and verify signed subscription events.
