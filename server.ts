@@ -1,3 +1,6 @@
+import { matchesBillingEmail } from "./backend/billing";
+import { registerHealth } from "./backend/health";
+import { getStripe } from "./backend/stripeClient";
 import { randomInt } from "crypto";
 import express from "express";
 import path from "path";
@@ -60,7 +63,8 @@ function agentPersonalityLine(agent: any): string {
 const currentDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 
 const app = express();
-const PORT = 3000;
+app.disable("x-powered-by");
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(
   express.json({
@@ -102,7 +106,9 @@ function isServerAuthConfigured(): boolean {
 
 async function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (!isServerAuthConfigured()) {
-    // No real Supabase project configured (local/demo mode) — allow through.
+    if (process.env.VERCEL || process.env.NODE_ENV === "production") {
+      return res.status(503).json({ error: "Authentication service unavailable." });
+    }
     return next();
   }
 
@@ -125,7 +131,7 @@ async function requireAuth(req: express.Request, res: express.Response, next: ex
     (req as any).userEmail = data.user.email;
     return next();
   } catch (err) {
-    console.error("Auth check failed:", err);
+    console.error("Auth check failed");
     return res.status(401).json({ error: "Authentication required. Please sign in and try again." });
   }
 }
@@ -145,7 +151,7 @@ app.use((req, res, next) => {
   if (req.path.startsWith("/api/aargard-integration/")) return next(); // Founder's Dashboard API: authenticates itself with a per-connection API key (integrationApi.ts)
   if (req.path === "/api/mail-oauth/microsoft/callback") return next(); // Microsoft redirects the browser here; it authenticates itself with a signed state (mailOAuth.ts)
   if (req.path === "/api/whatsapp/webhook") return next(); // Meta calls this; it authenticates itself (verify token + HMAC signature)
-  if (!req.path.startsWith("/api/")) return next();
+  if (!req.path.toLowerCase().startsWith("/api/")) return next();
   return requireAuth(req, res, next);
 });
 
@@ -168,7 +174,7 @@ function tenantHasIntelligence(t: any): boolean {
 }
 
 app.use(async (req: any, res, next) => {
-  if (!req.path.startsWith("/api/ai/")) return next();
+  if (!req.path.toLowerCase().startsWith("/api/ai/")) return next();
   if (INTELLIGENCE_EXEMPT_PATHS.has(req.path)) return next();
   if (!isServerAuthConfigured()) return next(); // demo mode: no accounts to check
   const deny = (message: string, status = 402) =>
@@ -430,26 +436,7 @@ const integrationHooks = registerIntegrationApi(app, getServerSupabase);
 registerConnectApi(app, getServerSupabase, integrationHooks.emitSoon);
 registerMailOAuth(app, getServerSupabase);
 
-// Lazy Stripe client supporting per-user and per-tenant custom secret keys
-const customStripeClients = new Map<string, Stripe>();
-let defaultStripeClient: Stripe | null = null;
 
-function getStripe(customApiKey?: string): Stripe | null {
-  const key = customApiKey && customApiKey.trim() ? customApiKey.trim() : process.env.STRIPE_SECRET_KEY;
-  if (!key) {
-    return null;
-  }
-  if (customApiKey && customApiKey.trim()) {
-    if (!customStripeClients.has(key)) {
-      customStripeClients.set(key, new Stripe(key));
-    }
-    return customStripeClients.get(key) || null;
-  }
-  if (!defaultStripeClient && process.env.STRIPE_SECRET_KEY) {
-    defaultStripeClient = new Stripe(process.env.STRIPE_SECRET_KEY);
-  }
-  return defaultStripeClient;
-}
 
 // Lazy GoogleGenAI client
 let genAiClient: GoogleGenAI | null = null;
@@ -612,14 +599,7 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
 }
 
 // Health check
-app.get("/api/health", (_req, res) => {
-  res.json({
-    status: "ok",
-    hasApiKey: !!process.env.GEMINI_API_KEY,
-    hasOpenAiKey: !!process.env.OPENAI_API_KEY,
-    timestamp: new Date().toISOString(),
-  });
-});
+registerHealth(app);
 
 // Read-only diagnostics for confirming which environment variables are
 // actually configured on THIS deployment (e.g. right after setting them up
@@ -3442,6 +3422,25 @@ IMPORTANT: Return pure valid JSON only, without markdown fences or additional co
 
 // Stripe Invoicing Integration Endpoints
 
+app.use("/api/stripe", async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  if (!isServerAuthConfigured()) return next();
+  const tenantId = req.get("x-tenant-id")?.trim();
+  const userId = (req as express.Request & { userId?: string }).userId;
+  if (!tenantId || !userId) return res.status(403).json({ error: "Workspace required." });
+  try {
+    const client = getServerSupabase();
+    if (!client) throw new Error();
+    const { data, error } = await client.from("tenant_members").select("tenant_id")
+      .eq("tenant_id", tenantId).eq("user_id", userId).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(403).json({ error: "Workspace access denied." });
+    return next();
+  } catch {
+    return res.status(503).json({ error: "Unable to verify workspace access." });
+  }
+});
+
 // 1. Get Stripe configuration status
 app.get("/api/stripe/status", (_req, res) => {
   const isConfigured = !!process.env.STRIPE_SECRET_KEY;
@@ -4170,7 +4169,7 @@ app.post("/api/subscriptions/checkout", async (req, res) => {
       message: `Card saved. Your ${AARPEX_PLATFORM_TRIAL_DAYS}-day free trial has started for ${organizationName} — first charge of $${pricePerMonth}/mo on ${trialEnds}. (Simulated — connect a platform Stripe key to charge real cards.)`,
     });
   } catch (err: any) {
-    console.error("Error in /api/subscriptions/checkout:", err);
+    console.error("Subscription request failed: checkout:");
     return res.status(500).json({ error: err.message || "Failed to process subscription checkout" });
   }
 });
@@ -4199,10 +4198,14 @@ app.post("/api/subscriptions/verify-session", async (req, res) => {
       expand: ["subscription", "subscription.default_payment_method"],
     });
 
-    if (session.payment_status === "unpaid" && session.mode === "payment") {
+    if (session.status !== "complete" || session.payment_status === "unpaid") {
       return res.status(402).json({ error: "This checkout session was not completed." });
     }
 
+    const account = (req as express.Request & { userEmail?: string }).userEmail;
+    if (!matchesBillingEmail(account, session.customer_details?.email || session.customer_email)) {
+      return res.status(403).json({ error: "Checkout belongs to another billing account." });
+    }
     const subscription = session.subscription as any;
     const paymentMethod = subscription?.default_payment_method as any;
 
@@ -4218,8 +4221,8 @@ app.post("/api/subscriptions/verify-session", async (req, res) => {
         : null,
     });
   } catch (err: any) {
-    console.error("Error in /api/subscriptions/verify-session:", err);
-    return res.status(500).json({ error: err.message || "Failed to verify checkout session" });
+    console.error("Subscription request failed: verify-session:");
+    return res.status(500).json({ error: "Failed to verify checkout session" });
   }
 });
 
@@ -4244,6 +4247,15 @@ app.post("/api/subscriptions/billing-portal", async (req, res) => {
     }
 
     const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+    if (typeof customerId !== "string" || !/^cus_[a-zA-Z0-9]+$/.test(customerId)) {
+      return res.status(400).json({ error: "Invalid billing account." });
+    }
+    if (!await teamRequireAdmin(req, res, req.get("x-tenant-id"))) return;
+    const customer = await stripe.customers.retrieve(customerId);
+    const account = (req as express.Request & { userEmail?: string }).userEmail;
+    if (!("email" in customer) || !matchesBillingEmail(account, customer.email)) {
+      return res.status(403).json({ error: "Sign in as the billing account holder." });
+    }
     const portalSession = await stripe.billingPortal.sessions.create({
       customer: customerId,
       return_url: `${appUrl}/`,
@@ -4251,8 +4263,8 @@ app.post("/api/subscriptions/billing-portal", async (req, res) => {
 
     return res.json({ success: true, url: portalSession.url });
   } catch (err: any) {
-    console.error("Error in /api/subscriptions/billing-portal:", err);
-    return res.status(502).json({ error: err.message || "Failed to open the billing portal" });
+    console.error("Subscription request failed: billing-portal:");
+    return res.status(502).json({ error: "Failed to open the billing portal" });
   }
 });
 

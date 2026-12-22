@@ -61,7 +61,7 @@ export const InvoicesView: React.FC = () => {
     setIsLoadingProducts(true);
     setProductsError(null);
     try {
-      const res = await apiFetch(`/api/stripe/products/list?apiKey=${encodeURIComponent(stripeSecretKey)}`);
+      const res = await apiFetch("/api/stripe/products/list", { headers: { "X-Stripe-Secret-Key": stripeSecretKey } });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setProductsError(data.error || "Failed to load products from Stripe.");

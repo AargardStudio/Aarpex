@@ -111,7 +111,7 @@ export const StripeView: React.FC = () => {
     setIsLoadingBalance(true);
     setBalanceError(null);
     try {
-      const res = await apiFetch(`/api/stripe/balance?apiKey=${encodeURIComponent(stripeSecretKey)}`);
+      const res = await apiFetch("/api/stripe/balance", { headers: { "X-Stripe-Secret-Key": stripeSecretKey } });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setBalanceError(data.error || "Failed to load balance from Stripe.");
@@ -131,7 +131,7 @@ export const StripeView: React.FC = () => {
     setIsLoadingSubs(true);
     setSubsError(null);
     try {
-      const res = await apiFetch(`/api/stripe/subscriptions/list?apiKey=${encodeURIComponent(stripeSecretKey)}`);
+      const res = await apiFetch("/api/stripe/subscriptions/list", { headers: { "X-Stripe-Secret-Key": stripeSecretKey } });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setSubsError(data.error || "Failed to load subscriptions from Stripe.");
@@ -150,7 +150,7 @@ export const StripeView: React.FC = () => {
     setIsLoadingInvoices(true);
     setInvoicesError(null);
     try {
-      const res = await apiFetch(`/api/stripe/invoices/list?apiKey=${encodeURIComponent(stripeSecretKey)}`);
+      const res = await apiFetch("/api/stripe/invoices/list", { headers: { "X-Stripe-Secret-Key": stripeSecretKey } });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setInvoicesError(data.error || "Failed to load invoices from Stripe.");
@@ -169,7 +169,7 @@ export const StripeView: React.FC = () => {
     setIsLoadingProducts(true);
     setProductsError(null);
     try {
-      const res = await apiFetch(`/api/stripe/products/list?apiKey=${encodeURIComponent(stripeSecretKey)}`);
+      const res = await apiFetch("/api/stripe/products/list", { headers: { "X-Stripe-Secret-Key": stripeSecretKey } });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setProductsError(data.error || "Failed to load products from Stripe.");

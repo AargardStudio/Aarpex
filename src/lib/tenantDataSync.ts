@@ -1,3 +1,4 @@
+import { hasRemovedIds } from "./syncDiff";
 /**
  * Supabase persistence layer for tenant CRM data.
  *
@@ -24,78 +25,8 @@
 import { getSupabaseAuthClient, isSupabaseAuthConfigured } from "../config/supabaseAuthClient";
 import type { Tenant, TenantMember, TenantStripeConfig, TenantWebmailConfig, TenantWhatsAppConfig } from "../types";
 
-export type TenantTable =
-  | "leads"
-  | "deals"
-  | "pipelines"
-  | "invoices"
-  | "payments"
-  | "activities"
-  | "tasks"
-  | "comments"
-  | "email_campaigns"
-  | "products"
-  | "knowledge_base"
-  | "industry_agents"
-  | "agent_actions"
-  | "stored_files"
-  | "lead_groups";
-
-// camelCase -> snake_case, applied to every key of every object.
-function toSnakeCase(key: string): string {
-  return key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
-}
-
-function toCamelCase(key: string): string {
-  return key.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
-}
-
-// Per-table field-name exceptions where the DB column doesn't match the
-// mechanical camelCase<->snake_case conversion of the app's field name.
-const FIELD_OVERRIDES: Partial<Record<TenantTable, Record<string, string>>> = {
-  leads: { createdDate: "created_at" },
-  deals: { createdDate: "created_at" },
-  comments: { timestamp: "created_at" },
-  email_campaigns: { createdDate: "created_at" },
-  lead_groups: { createdDate: "created_at" },
-};
-
-// Fields that exist on the app object but are purely derived/computed and
-// should never be written to or read from the database.
-const OMIT_FIELDS: Partial<Record<TenantTable, string[]>> = {
-  deals: ["weightedValue"],
-};
-
-function toRow(table: TenantTable, tenantId: string, obj: Record<string, any>): Record<string, any> {
-  const overrides = FIELD_OVERRIDES[table] || {};
-  const omit = new Set(OMIT_FIELDS[table] || []);
-  const row: Record<string, any> = { tenant_id: tenantId };
-  for (const [key, value] of Object.entries(obj)) {
-    if (omit.has(key)) continue;
-    if (value === undefined) continue;
-    const column = overrides[key] || toSnakeCase(key);
-    row[column] = value;
-  }
-  return row;
-}
-
-function fromRow(table: TenantTable, row: Record<string, any>): Record<string, any> {
-  const overrides = FIELD_OVERRIDES[table] || {};
-  const reverseOverrides: Record<string, string> = {};
-  for (const [camel, column] of Object.entries(overrides)) {
-    reverseOverrides[column] = camel;
-  }
-  const obj: Record<string, any> = {};
-  for (const [column, value] of Object.entries(row)) {
-    if (column === "tenant_id") continue;
-    const key = reverseOverrides[column] || toCamelCase(column);
-    obj[key] = value;
-  }
-  if (table === "deals" && typeof obj.dealValue === "number" && typeof obj.probability === "number") {
-    obj.weightedValue = (obj.dealValue * obj.probability) / 100;
-  }
-  return obj;
-}
+import { fromRow, toRow, type TenantTable } from "./tenantRows";
+export type { TenantTable } from "./tenantRows";
 
 // Debounce per (table, tenantId) so rapid successive state changes (e.g.
 // typing in a form that updates context on every keystroke) collapse into
@@ -366,7 +297,8 @@ async function performSync(table: TenantTable, tenantId: string, rows: Array<Rec
     // added and later removed, which re-triggers a normal non-empty diff).
     // That's a far smaller, recoverable issue than mass data loss.
     const keepIds = rows.map((r) => r.id).filter(Boolean);
-    if (keepIds.length > 0 || allowEmptyDelete) {
+    const known = seenIds.get(`${table}:${tenantId}`);
+    if ((keepIds.length > 0 || allowEmptyDelete) && hasRemovedIds(known, keepIds)) {
       // Previously this issued ONE delete with a `.not("id", "in", "(...)")`
       // filter listing every kept id as a quoted literal embedded directly
       // in the request URL's query string. That's fine for a handful of
@@ -473,7 +405,7 @@ export async function fetchTenantTable<T = any>(table: TenantTable, tenantId: st
       }
       all.push(...(data || []));
       if (!data || data.length < 1000) break;
-      if (from > 200000) break; // sanity stop
+      if (from > 200000) throw new Error("Workspace page limit exceeded");
     }
     rememberIds(table, tenantId, all.map((r) => r.id));
     return all.map((row) => fromRow(table, row)) as T[];

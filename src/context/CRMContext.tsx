@@ -1,3 +1,4 @@
+import { useCRMNavigation } from "./useCRMNavigation";
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from "react";
 import { WHATSAPP_COMING_SOON } from "../data/featureFlags";
 import { LeadGroup,
@@ -493,12 +494,14 @@ function persistLocal(key: string, value: unknown): void {
 }
 
 export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeNav, setActiveNav] = useState<NavView>("Dashboard");
-  const [settingsDeepLinkTab, setSettingsDeepLinkTab] = useState<string | null>(null);
-  const [selectedDealId, setSelectedDealId] = useState<string | null>(null);
-  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
-  const [convertingLeadId, setConvertingLeadId] = useState<string | null>(null);
-  const [dateRange, setDateRange] = useState<DateFilterRange>("This Year");
+  const {
+    activeNav, setActiveNav,
+    settingsDeepLinkTab, setSettingsDeepLinkTab,
+    selectedDealId, setSelectedDealId,
+    selectedLeadId, setSelectedLeadId,
+    convertingLeadId, setConvertingLeadId,
+    dateRange, setDateRange
+  } = useCRMNavigation();
   const [isQuickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateType, setQuickCreateType] = useState<"lead" | "deal" | "invoice" | "payment" | "activity" | "task">("deal");
 
@@ -2094,6 +2097,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ sessionId }),
           });
+          if (verifyRes.status === 402 || verifyRes.status === 403) {
+            window.alert("Unable to confirm payment for this account. Contact support before retrying checkout.");
+            return;
+          }
           const verifyData = await verifyRes.json();
           subscriptionId = verifyData.subscriptionId || undefined;
           stripeCustomerId = verifyData.customerId || undefined;
@@ -2165,7 +2172,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             body: JSON.stringify({ sessionId }),
           });
           const d = await r.json().catch(() => ({}));
-          if (r.status === 402) return; // Stripe says it wasn't paid
+          if (r.status === 402 || r.status === 403) {
+            window.alert("Unable to confirm payment for this account. Contact support before retrying checkout.");
+            return;
+          }
           customerId = d.customerId || undefined;
           subscriptionId = d.subscriptionId || undefined;
         } catch {
