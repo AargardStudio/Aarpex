@@ -371,6 +371,20 @@ export function registerIntegrationApi(app: express.Express, getSupabase: () => 
     })
   );
 
+  // v2.22: the Dashboard tells AarPex where to push events after connecting (its connect call
+  // predates webhooks). Public https only; the secret stays the one issued at connect.
+  app.post(
+    `${API_BASE}/connections/webhook`,
+    apiAuth as any,
+    wrap(async (req, res) => {
+      const url = String(req.body?.webhook_url || "").trim();
+      if (!url || url.length > 500 || !isSafeWebhookUrl(url)) return fail(res, 400, "invalid_webhook_url", "webhook_url must be a public https URL.");
+      await db().from("integration_connections").update({ webhook_url: url }).eq("id", req.conn.id);
+      await audit(req, "connection.webhook", "connection", req.conn.id, { host: new URL(url).host });
+      res.json({ webhook_url: url });
+    })
+  );
+
   app.post(
     `${API_BASE}/connections/revoke`,
     apiAuth as any,
@@ -474,6 +488,8 @@ export function registerIntegrationApi(app: express.Express, getSupabase: () => 
   const DASH_SCOPES = [
     "leads:read", "leads:write", "leads:import", "leads:export", "deals:read", "deals:write", "tasks:read", "tasks:write",
     "campaigns:read", "campaigns:write", "campaigns:delete",
+    // v2.22: only the Founder's Dashboard connection can launch (with an approval reference) and run sending.
+    "campaigns:launch", "campaigns:send",
   ];
   const dashGuard = (_scope: string | null) => async (req: Req, res: express.Response, next: express.NextFunction) => {
     await apiAuth(req, res, () => {

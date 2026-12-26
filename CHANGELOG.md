@@ -13,6 +13,14 @@ match) in the same commit.
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-25
+
+- Founder's Dashboard outreach: Aaro can launch email campaigns from the Founder's Dashboard after the founder approves each launch (`POST /api/aargard-integration/v1/campaigns/:id/launch`, needs `confirm` and the approval reference). Campaigns launched this way are sent by the server (`POST .../campaigns/run-due`), so follow-ups go out without anyone having AarPex open. Each run sends a bounded batch, skips anyone who replied (checked in the campaign's mailbox before each follow-up), never emails an address twice for the same step, and does not retry an address that already failed.
+- Only the Founder's Dashboard connection can launch or run sending. Aargard Connect API keys cannot be given those permissions.
+- `GET .../mailboxes` lists the workspace's mailboxes (no passwords or tokens), and `POST .../connections/webhook` lets the Dashboard set where AarPex pushes events.
+- A browser tab never sends a campaign run from the Dashboard, and cannot overwrite how it sends (migration 0038 adds a guard trigger and a per-campaign run lock). Its card says it is run by Aaro from the Founder's Dashboard and hides pause and resume.
+- Leads and deals now get a fresh `updated_at` whenever their values change (migration 0038), so `?updated_since=` returns edits made in the app, not only new records.
+
 ## [2.21.5] - 2026-12-23
 
 - Use the ESM mail parser entry point to restore serverless startup. Test the compiled server and HTML parsing with CommonJS-to-ESM interop disabled in CI.

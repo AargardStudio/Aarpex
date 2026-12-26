@@ -188,6 +188,8 @@ const CampaignCard: React.FC<{
   onToggleStatus: () => void;
 }> = ({ campaign, onOpen, onDelete, onToggleStatus }) => {
   const sentCount = campaign.steps.filter((s) => s.status === "Sent").length;
+  // v2.22: launched from the Founder's Dashboard, sent by the server; pausing happens there.
+  const managed = (campaign.options as any)?.managedBy === "founders";
   const failedDeliveryCount = campaign.steps.reduce(
     (sum, s) => sum + (s.deliveryResults || []).filter((r) => !r.success).length,
     0
@@ -215,6 +217,12 @@ const CampaignCard: React.FC<{
         </span>
       </div>
 
+      {managed && (
+        <div className="text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5">
+          Run by Aaro from the Founder&apos;s Dashboard. Emails go out from the server; pause or change it there.
+        </div>
+      )}
+
       {failedDeliveryCount > 0 && (
         <div className="text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
           {failedDeliveryCount} send{failedDeliveryCount === 1 ? "" : "s"} failed — open to review
@@ -229,7 +237,7 @@ const CampaignCard: React.FC<{
           View Sequence
           <ChevronRight className="w-3 h-3" />
         </button>
-        {campaign.status !== "Draft" && campaign.status !== "Completed" && (
+        {!managed && campaign.status !== "Draft" && campaign.status !== "Completed" && (
           <button
             onClick={onToggleStatus}
             title={campaign.status === "Active" ? "Pause campaign" : "Resume campaign"}

@@ -317,6 +317,15 @@ export async function resolveMailOAuth(req: any, getSupabase: () => any): Promis
   if (!supabase || !tenantId) throw new Error("Open a workspace first to use a Microsoft-connected mailbox.");
   const { data: member } = await supabase.from("tenant_members").select("tenant_id").eq("tenant_id", tenantId).eq("user_id", req.userId).maybeSingle();
   if (!member) throw new Error("You are not a member of that workspace.");
+  return mailOAuthForMailbox(getSupabase, tenantId, mailboxId);
+}
+
+// Server-side use (the Founder's Dashboard campaign runner): the tenant comes from a verified
+// connection key, not from a browser header, so there is no member check here. Callers must
+// only pass a tenant id they have already authenticated.
+export async function mailOAuthForMailbox(getSupabase: () => any, tenantId: string, mailboxId: string): Promise<MailOAuth> {
+  const supabase = getSupabase();
+  if (!supabase || !tenantId || !mailboxId) throw new Error("Microsoft mailbox lookup needs a workspace and a mailbox.");
   const { data: row } = await supabase.from("mail_oauth_connections").select("*").eq("tenant_id", tenantId).eq("mailbox_id", mailboxId).maybeSingle();
   if (!row) throw new Error("This mailbox isn't signed in to Microsoft yet. Open Settings and choose Sign in with Microsoft.");
   const creds = await getCreds(supabase);

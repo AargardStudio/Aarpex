@@ -2872,6 +2872,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!camp) return { ok: false, sent: 0, failed: 0, message: "Campaign not found." };
     const step = camp.steps.find((x) => x.id === stepId);
     if (!step) return { ok: false, sent: 0, failed: 0, message: "Step not found." };
+    // v2.22: a campaign launched from the Founder's Dashboard is sent by the server, never from a browser tab.
+    if ((camp.options as any)?.managedBy === "founders") {
+      return { ok: false, sent: 0, failed: 0, message: "Aaro runs this campaign from the Founder's Dashboard, and the server sends it. Pause or change it there." };
+    }
     const mailCfg = getMailboxById(activeTenant, camp.mailboxId);
     if (!mailboxHasCredentials(mailCfg)) {
       return { ok: false, sent: 0, failed: 0, message: "This campaign's mailbox isn't connected. Connect it in Settings first." };
@@ -2939,7 +2943,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const runDueFollowUpsOnLogin = async () => {
     const today = new Date().toISOString().split("T")[0];
-    const candidates = emailCampaignsRef.current.filter((c) => c.status === "Active" && c.options?.sendOnLogin);
+    const candidates = emailCampaignsRef.current.filter((c) => c.status === "Active" && c.options?.sendOnLogin && (c.options as any)?.managedBy !== "founders");
     for (const c of candidates) {
       try {
         if (!mailboxHasCredentials(getMailboxById(activeTenant, c.mailboxId))) continue;

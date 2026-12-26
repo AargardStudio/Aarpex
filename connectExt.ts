@@ -2,12 +2,15 @@
  * Aargard Connect - extensions (v1.1): campaigns, bulk lead import/export,
  * workspace summary, and the hosted MCP server (/api/mcp).
  *
- * Everything here is manage-and-read only. Nothing in this file sends email:
- * campaigns are created as drafts, and paused / resumed / archived. Sending
- * stays in the signed-in app.
+ * Campaigns are created as drafts, and paused / resumed / archived. Two routes can start or
+ * send email, and only the Founder's Dashboard connection holds their scopes (DASH_SCOPES in
+ * integrationApi.ts; Aargard Connect keys can never be given them): campaigns/:id/launch, which
+ * needs the founder's approval reference, and campaigns/run-due, the server-side runner for
+ * campaigns launched that way (outreachServer.ts).
  */
 import type express from "express";
 import { ENTITIES, pub, sha256, newId, nowIso } from "./integrationApi";
+import { launchCampaign, runDueCampaigns, realMail, mailboxesFromRow, mailboxPub, isManaged, OutreachErr } from "./outreachServer";
 
 export const EXT_SCOPES: { scope: string; label: string; description: string }[] = [
   { scope: "campaigns:read", label: "Read campaigns", description: "List campaigns, their sequences and per-step results." },
@@ -499,6 +502,36 @@ export function registerConnectExt(d: Deps) {
   app.patch(`${BASE}/campaigns/:id`, guard("campaigns:write"), route("", async (req, res) => ok(req, res, await ops.updateCampaign(req.tenantId, req.params.id, req.body, actor(req), req.key.id, req.requestId))));
   for (const action of ["pause", "resume", "archive"] as const)
     app.post(`${BASE}/campaigns/:id/${action}`, guard("campaigns:write"), route("", async (req, res) => ok(req, res, await ops.setCampaignStatus(req.tenantId, req.params.id, action, actor(req), req.key.id, req.requestId))));
+  // v2.22: Aaro's outreach from the Founder's Dashboard. Launch needs the founder's approval
+  // reference; run-due sends what is due for campaigns launched this way, in bounded batches.
+  const outreachRoute = (fn: (req: any) => Promise<any>, status = 200) => route("", async (req: any, res: express.Response) => {
+    try {
+      ok(req, res, await fn(req), status);
+    } catch (e: any) {
+      if (e instanceof OutreachErr) throw new ApiErr(e.status, e.code, e.message);
+      throw e;
+    }
+  });
+  app.get(`${BASE}/mailboxes`, guard("campaigns:read"), outreachRoute(async (req) => {
+    const { data } = await db().from("tenants").select("webmail_config").eq("id", req.tenantId).maybeSingle();
+    return { data: mailboxesFromRow(data?.webmail_config).map(mailboxPub) };
+  }));
+  app.post(`${BASE}/campaigns/run-due`, guard("campaigns:send"), outreachRoute(async (req) => {
+    const out = await runDueCampaigns(db, req.tenantId, {
+      maxSends: Number(req.body?.max_sends) || undefined,
+      mail: realMail(db, req.tenantId),
+      emit: (event, data) => emitSoon(req.tenantId, event, data),
+    });
+    if (out.sent || out.failed || out.finished_steps) await audit(req.tenantId, req.key.id, actor(req), "campaign.run_due", "email_campaigns", null, req.requestId, { sent: out.sent, failed: out.failed, finished_steps: out.finished_steps }, true);
+    return { data: out };
+  }));
+  app.post(`${BASE}/campaigns/:id/launch`, guard("campaigns:launch"), outreachRoute(async (req) => {
+    if (!ID_RE.test(String(req.params.id))) throw bad("Invalid campaign id.");
+    const c = await launchCampaign(db, req.tenantId, req.params.id, req.body || {});
+    await audit(req.tenantId, req.key.id, actor(req), "campaign.launch", "email_campaigns", c.id, req.requestId, { approval_ref: c.options?.launchApprovalRef, start_date: c.start_date, audience: (c.audience_ids || []).length }, true);
+    await emitSoon(req.tenantId, "aarpex.campaign.launched", { campaign_id: c.id, name: c.name, start_date: c.start_date });
+    return { data: { ...campaignPub(c, true), managed: isManaged(c) } };
+  }));
   app.delete(`${BASE}/campaigns/:id`, guard("campaigns:delete"), route("", async (req, res) => ok(req, res, await ops.deleteCampaign(req.tenantId, req.params.id, req.body?.confirm === true || String(req.query.confirm) === "true", actor(req), req.key.id, req.requestId))));
 
   app.post(
